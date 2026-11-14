@@ -78,6 +78,7 @@ def main() -> None:
     p.add_argument("--min-year", type=int, default=2016)
     p.add_argument("--max-year", type=int, default=2024)
     p.add_argument("--categories", default="cs.LG,cs.AI,cs.CL,cs.CV")
+    p.add_argument("--sleep", type=float, help="Seconds between batches (default 1.1 with S2_API_KEY, 3.1 without)")
     args = p.parse_args()
 
     cats = set(args.categories.split(","))
@@ -93,7 +94,7 @@ def main() -> None:
 
     api_key = os.getenv("S2_API_KEY")
     headers = {"x-api-key": api_key} if api_key else {}
-    sleep = 1.1 if api_key else 3.1  # 1 rps with key; 100/5min without
+    sleep = args.sleep or (1.1 if api_key else 3.1)  # 1 rps with key; 100/5min without (shared pool, often slower)
 
     write_header = not out.exists()
     with httpx.Client(headers=headers, timeout=60) as client, open(out, "a", newline="") as f:
