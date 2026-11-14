@@ -139,7 +139,7 @@ def main() -> None:
         fetch = fetch_batch
 
     write_header = not out.exists()
-    with httpx.Client(headers=headers, timeout=60) as client, open(out, "a", newline="") as f:
+    with httpx.Client(headers=headers, timeout=httpx.Timeout(30.0, connect=10.0)) as client, open(out, "a", newline="") as f:
         w = csv.writer(f)
         if write_header:
             w.writerow(["arxiv_id", "year", "citation_count"])
