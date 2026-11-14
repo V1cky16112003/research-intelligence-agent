@@ -34,7 +34,9 @@ from ingestion.loader import parse_published_at
 logger = logging.getLogger(__name__)
 
 S2_BATCH_URL = "https://api.semanticscholar.org/graph/v1/paper/batch"
+OPENALEX_URL = "https://api.openalex.org/works"
 BATCH = 500
+OPENALEX_BATCH = 50  # OpenAlex caps an OR-filter at 50 values per request
 
 
 def collect_ids(file: Path, categories: set[str], min_year: int, max_year: int) -> list[tuple[str, int]]:
@@ -71,6 +73,38 @@ def fetch_batch(client: httpx.Client, ids: list[str], max_tries: int = 6) -> dic
     raise RuntimeError(f"Semantic Scholar kept failing after {max_tries} tries")
 
 
+def fetch_batch_openalex(client: httpx.Client, ids: list[str], max_tries: int = 6) -> dict[str, int]:
+    """arxiv_id -> cited_by_count via OpenAlex, keyed on the arXiv DataCite DOI.
+
+    OpenAlex is keyless, 100k req/day, and in practice far less throttled than the
+    Semantic Scholar shared pool. Unknown IDs map to 0.
+    """
+    out: dict[str, int] = {i: 0 for i in ids}
+    for start in range(0, len(ids), OPENALEX_BATCH):
+        part = ids[start:start + OPENALEX_BATCH]
+        dois = "|".join(f"https://doi.org/10.48550/arXiv.{i}" for i in part)
+        params = {"filter": f"doi:{dois}", "select": "doi,cited_by_count", "per-page": OPENALEX_BATCH}
+        for attempt in range(max_tries):
+            try:
+                resp = client.get(OPENALEX_URL, params=params)
+                if resp.status_code == 200:
+                    for w in resp.json().get("results", []):
+                        doi = (w.get("doi") or "").lower()
+                        key = doi.rsplit("arxiv.", 1)[-1] if "arxiv." in doi else ""
+                        if key in out:
+                            out[key] = w.get("cited_by_count") or 0
+                    break
+                why = f"HTTP {resp.status_code}"
+            except httpx.HTTPError as e:
+                why = type(e).__name__
+            wait = min(2 ** attempt * 5, 120)
+            logger.warning("OpenAlex %s (attempt %d), sleeping %ds", why, attempt + 1, wait)
+            time.sleep(wait)
+        else:
+            raise RuntimeError(f"OpenAlex kept failing after {max_tries} tries")
+    return out
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Fetch citation counts from Semantic Scholar")
     p.add_argument("--file", required=True)
@@ -79,6 +113,8 @@ def main() -> None:
     p.add_argument("--max-year", type=int, default=2024)
     p.add_argument("--categories", default="cs.LG,cs.AI,cs.CL,cs.CV")
     p.add_argument("--sleep", type=float, help="Seconds between batches (default 1.1 with S2_API_KEY, 3.1 without)")
+    p.add_argument("--source", choices=["openalex", "s2"], default="openalex",
+                   help="openalex (default: keyless, fast) or s2 (Semantic Scholar; needs S2_API_KEY to be usable)")
     args = p.parse_args()
 
     cats = set(args.categories.split(","))
@@ -94,7 +130,13 @@ def main() -> None:
 
     api_key = os.getenv("S2_API_KEY")
     headers = {"x-api-key": api_key} if api_key else {}
-    sleep = args.sleep or (1.1 if api_key else 3.1)  # 1 rps with key; 100/5min without (shared pool, often slower)
+    if args.source == "openalex":
+        headers = {"User-Agent": "arxiv-corpus-sampler (mailto:ops@example.invalid)"}  # polite pool, no identity
+        sleep = args.sleep or 0.2
+        fetch = fetch_batch_openalex
+    else:
+        sleep = args.sleep or (1.1 if api_key else 3.1)  # 1 rps with key; 100/5min without (shared pool, often slower)
+        fetch = fetch_batch
 
     write_header = not out.exists()
     with httpx.Client(headers=headers, timeout=60) as client, open(out, "a", newline="") as f:
@@ -103,7 +145,7 @@ def main() -> None:
             w.writerow(["arxiv_id", "year", "citation_count"])
         for start in range(0, len(todo), BATCH):
             chunk = todo[start:start + BATCH]
-            counts = fetch_batch(client, [i for i, _ in chunk])
+            counts = fetch(client, [i for i, _ in chunk])
             for i, y in chunk:
                 w.writerow([i, y, counts.get(i, 0)])
             f.flush()
