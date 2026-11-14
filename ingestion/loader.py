@@ -75,10 +75,16 @@ def parse_updated_at(rec: dict) -> Optional[datetime]:
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Load ArXiv metadata into Postgres")
     parser.add_argument("--file", required=True, help="Path to arxiv-metadata-oai-snapshot.json")
-    parser.add_argument("--limit", type=int, default=50_000, help="Max papers to load (default 50000)")
+    parser.add_argument("--limit", type=int, default=0, help="Max papers to load (default: no limit)")
     parser.add_argument("--categories", help="Comma-separated category filter, e.g. cs.LG,cs.AI")
     parser.add_argument("--batch-size", type=int, default=500, help="Insert batch size (default 500)")
     parser.add_argument("--db-url", help="Postgres URL (defaults to DATABASE_URL env var)")
+    parser.add_argument("--min-year", type=int, help="Skip papers published before this year")
+    parser.add_argument("--per-year", type=int, help="Keep at most N papers per year (see --rank-file / --hash-from-year)")
+    parser.add_argument("--rank-file", help="citations.csv from ingestion.fetch_citations; years in it are ranked by citation_count")
+    parser.add_argument("--hash-from-year", type=int, default=2025,
+                        help="Years >= this are hash-sampled to --per-year instead of citation-ranked (default 2025)")
+    parser.add_argument("--only-year", type=int, help="Load only this year (for promoting a hash year to citation-ranked later)")
     return parser.parse_args()
 
 
@@ -107,6 +113,65 @@ def parse_record(line: str) -> Optional[dict]:
         return None
 
 
+def iter_records(file_path: Path, filter_categories: set[str] | None):
+    """Stream parsed, category-filtered records from the snapshot."""
+    with open(file_path, encoding="utf-8") as f:
+        for line in f:
+            if not line.strip():
+                continue
+            if filter_categories and not any(f'"{c}' in line or f" {c}" in line for c in filter_categories):
+                continue  # cheap pre-filter before json.loads
+            paper = parse_record(line)
+            if paper is None:
+                continue
+            if filter_categories and not filter_categories.intersection(set(paper["categories"])):
+                continue
+            yield paper
+
+
+def build_selector(args: argparse.Namespace, file_path: Path, filter_categories: set[str] | None):
+    """Return keep(paper) -> bool implementing the per-year quota, or None when no quota is set."""
+    if not args.per_year:
+        return None
+    from collections import Counter
+
+    from ingestion.sampling import citation_keep, hash_keep, hash_threshold, load_citation_cutoffs
+
+    counts: dict[str, int] = {}
+    cutoffs: dict[int, tuple[int, int]] = {}
+    if args.rank_file:
+        counts, cutoffs = load_citation_cutoffs(Path(args.rank_file), args.per_year)
+        print(f"Citation cutoffs per year: { {y: c for y, (c, _) in sorted(cutoffs.items())} }")
+
+    # Hash years need the per-year population to size the threshold: one counting pass.
+    per_year_pop: Counter = Counter()
+    for paper in iter_records(file_path, filter_categories):
+        dt = paper["published_at"]
+        if dt and dt.year >= args.hash_from_year:
+            per_year_pop[dt.year] += 1
+    hash_thresholds = {y: hash_threshold(args.per_year, n) for y, n in per_year_pop.items()}
+    print(f"Hash thresholds per year (of 10000): {dict(sorted(hash_thresholds.items()))}")
+
+    def keep(paper: dict) -> bool:
+        dt = paper["published_at"]
+        if dt is None:
+            return False
+        year = dt.year
+        if args.min_year and year < args.min_year:
+            return False
+        if args.only_year and year != args.only_year:
+            return False
+        if year >= args.hash_from_year:
+            return hash_keep(paper["arxiv_id"], hash_thresholds.get(year, 0))
+        if year not in cutoffs:
+            return False  # citation year with no ranking data: nothing to rank by
+        cutoff, tie = cutoffs[year]
+        paper["citation_count"] = counts.get(paper["arxiv_id"], 0)
+        return citation_keep(paper["arxiv_id"], paper["citation_count"], cutoff, tie)
+
+    return keep
+
+
 async def main() -> None:
     args = parse_args()
 
@@ -131,35 +196,27 @@ async def main() -> None:
         print(f"Filtering to categories: {filter_categories}")
     print(f"Limit: {args.limit} papers, batch size: {args.batch_size}")
 
-    with open(file_path, encoding="utf-8") as f:
-        for line in f:
-            if total >= args.limit:
-                break
-            if not line.strip():
-                continue
+    keep = build_selector(args, file_path, filter_categories)
+    for paper in iter_records(file_path, filter_categories):
+        if args.limit and total >= args.limit:
+            break
+        if keep is not None and not keep(paper):
+            continue
 
-            paper = parse_record(line)
-            if paper is None:
-                continue
+        batch.append(paper)
 
-            # Category filter
-            if filter_categories and not filter_categories.intersection(set(paper["categories"])):
-                continue
-
-            batch.append(paper)
-
-            if len(batch) >= args.batch_size:
-                async with get_connection() as conn:
-                    for p in batch:
-                        try:
-                            await insert_paper(conn, p)
-                            total += 1
-                        except Exception as e:
-                            logger.warning("Failed to insert paper %s: %s", p.get("arxiv_id"), e)
-                    await conn.commit()
-                batch = []
-                if total % 1000 == 0:
-                    print(f"Loaded {total} papers...")
+        if len(batch) >= args.batch_size:
+            async with get_connection() as conn:
+                for p in batch:
+                    try:
+                        await insert_paper(conn, p)
+                        total += 1
+                    except Exception as e:
+                        logger.warning("Failed to insert paper %s: %s", p.get("arxiv_id"), e)
+                await conn.commit()
+            batch = []
+            if total % 1000 == 0:
+                print(f"Loaded {total} papers...")
 
     # Insert remaining batch
     if batch:

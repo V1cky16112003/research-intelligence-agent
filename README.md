@@ -2,7 +2,7 @@
 
 Ask a question about machine-learning research in plain English and get a cited answer. The agent decides whether to search paper text, run a real SQL aggregate, walk the author graph, or search the web, then checks its own draft against what it retrieved before answering.
 
-The corpus is 50K ArXiv ML papers (2007-2018). The whole stack runs on free tiers.
+The corpus is a sample of ArXiv CS papers: the most-cited ~10k per year for 2016-2024 plus a hash sample of 2025 onward, kept current nightly from the arXiv API. The whole stack runs on free tiers.
 
 **Live:** [UI](https://frontend-vert-eight-61.vercel.app/) (sign-in required) · [API](https://v1cky1611-research-agent.hf.space/ready)
 
@@ -66,7 +66,7 @@ Neon Postgres (pgvector, halfvec) · Neo4j AuraDB · Upstash Redis · LangGraph 
 |---|---|
 | Agent | LangGraph |
 | LLMs | Groq → NVIDIA NIM → Gemini 2.5 Flash |
-| Embeddings | nomic-embed-text-v2-moe (768-dim) |
+| Embeddings | nomic-embed-text-v2-moe, 256-dim Matryoshka slice |
 | Vector + SQL | Neon Postgres, pgvector (halfvec) |
 | Graph | Neo4j AuraDB |
 | Cache, rate limits | Upstash Redis (REST) |

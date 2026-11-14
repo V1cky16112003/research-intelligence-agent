@@ -30,14 +30,15 @@ async def _rows_to_dicts(cursor: psycopg.AsyncCursor) -> list[dict[str, Any]]:
 async def insert_paper(conn: psycopg.AsyncConnection, paper: dict[str, Any]) -> int:
     """Upsert a paper record. Returns the paper id."""
     sql = """
-        INSERT INTO papers (arxiv_id, title, authors, categories, abstract, published_at, updated_at)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO papers (arxiv_id, title, authors, categories, abstract, published_at, updated_at, citation_count)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (arxiv_id) DO UPDATE SET
-            title      = EXCLUDED.title,
-            authors    = EXCLUDED.authors,
-            categories = EXCLUDED.categories,
-            abstract   = EXCLUDED.abstract,
-            updated_at = EXCLUDED.updated_at
+            title          = EXCLUDED.title,
+            authors        = EXCLUDED.authors,
+            categories     = EXCLUDED.categories,
+            abstract       = EXCLUDED.abstract,
+            updated_at     = EXCLUDED.updated_at,
+            citation_count = COALESCE(EXCLUDED.citation_count, papers.citation_count)
         RETURNING id
     """
     async with conn.cursor() as cur:
@@ -51,6 +52,7 @@ async def insert_paper(conn: psycopg.AsyncConnection, paper: dict[str, Any]) -> 
                 paper.get("abstract"),
                 paper.get("published_at"),
                 paper.get("updated_at"),
+                paper.get("citation_count"),
             ),
         )
         row = await cur.fetchone()
@@ -67,16 +69,14 @@ async def insert_chunks_batch(conn: psycopg.AsyncConnection, chunks: list[dict[s
     await _register_vector(conn)
 
     sql = """
-        INSERT INTO chunks (paper_id, section_title, chunk_index, content, context, token_count, embedding)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        INSERT INTO chunks (paper_id, section_title, chunk_index, token_count, embedding)
+        VALUES (%s, %s, %s, %s, %s)
     """
     params = [
         (
             c["paper_id"],
             c.get("section_title", "abstract"),
             c.get("chunk_index", 0),
-            c["content"],
-            c.get("context") or None,  # store NULL rather than empty string
             c.get("token_count"),
             c.get("embedding"),
         )
@@ -100,7 +100,7 @@ async def search_similar_chunks(
         sql = """
             SELECT
                 c.id,
-                c.content,
+                p.abstract AS content,
                 c.paper_id,
                 c.section_title,
                 c.chunk_index,
@@ -120,7 +120,7 @@ async def search_similar_chunks(
         sql = """
             SELECT
                 c.id,
-                c.content,
+                p.abstract AS content,
                 c.paper_id,
                 c.section_title,
                 c.chunk_index,
@@ -163,24 +163,28 @@ async def search_similar_chunks_hybrid(
     rrf_k: int = 60,
     candidate_multiplier: int = 2,
 ) -> list[dict[str, Any]]:
-    """Hybrid retrieval: dense vector (HNSW) + BM25 (tsvector) fused with RRF.
+    """Hybrid retrieval: dense vector + BM25 (papers.search_tsv) fused with RRF.
+
+    The vector leg ranks `chunks` rows (one per paper); the BM25 leg ranks `papers`
+    and joins back to the paper's chunk id so both legs fuse on the same key. HNSW is
+    optional: without it Postgres does an exact scan, same SQL, better recall.
 
     Fetches k * candidate_multiplier candidates from each leg, then merges
     via Reciprocal Rank Fusion and returns the top k results.
 
-    Falls back to pure vector search if content_tsv column is absent
-    (i.e. migration 001 hasn't been applied yet).
+    Falls back to pure vector search if papers.search_tsv is absent
+    (i.e. migration 004 hasn't been applied yet).
     """
     await _register_vector(conn)
 
     candidates = k * candidate_multiplier
     bm25_text = _to_tsquery_safe(query_text)
 
-    # Check whether the content_tsv column exists (graceful degradation)
+    # Check whether papers.search_tsv exists (graceful degradation pre-migration 004)
     async with conn.cursor() as cur:
         await cur.execute(
             "SELECT 1 FROM information_schema.columns "
-            "WHERE table_name='chunks' AND column_name='content_tsv' LIMIT 1"
+            "WHERE table_name='papers' AND column_name='search_tsv' LIMIT 1"
         )
         has_tsv = (await cur.fetchone()) is not None
 
@@ -203,13 +207,13 @@ async def search_similar_chunks_hybrid(
             ),
             bm25_ranked AS (
                 SELECT c.id,
-                       ROW_NUMBER() OVER (ORDER BY ts_rank(c.content_tsv, q) DESC) AS rank
-                FROM chunks c
-                JOIN papers p ON c.paper_id = p.id,
+                       ROW_NUMBER() OVER (ORDER BY ts_rank(p.search_tsv, q) DESC) AS rank
+                FROM papers p
+                JOIN chunks c ON c.paper_id = p.id,
                      plainto_tsquery('english', %s) q
-                WHERE c.content_tsv @@ q
+                WHERE p.search_tsv @@ q
                   AND p.categories && %s::text[]
-                ORDER BY ts_rank(c.content_tsv, q) DESC
+                ORDER BY ts_rank(p.search_tsv, q) DESC
                 LIMIT %s
             ),
             rrf AS (
@@ -223,9 +227,9 @@ async def search_similar_chunks_hybrid(
                 ORDER BY score DESC
                 LIMIT %s
             )
-            SELECT c.id, c.content, c.context, c.paper_id, c.section_title, c.chunk_index,
+            SELECT c.id, p.abstract AS content, c.paper_id, c.section_title, c.chunk_index,
                    rrf.score AS similarity_score,
-                   p.arxiv_id, p.title, p.authors, p.categories
+                   p.arxiv_id, p.title, p.authors, p.categories, p.published_at, p.citation_count
             FROM rrf
             JOIN chunks c ON rrf.id = c.id
             JOIN papers p ON c.paper_id = p.id
@@ -248,12 +252,12 @@ async def search_similar_chunks_hybrid(
             ),
             bm25_ranked AS (
                 SELECT c.id,
-                       ROW_NUMBER() OVER (ORDER BY ts_rank(c.content_tsv, q) DESC) AS rank
-                FROM chunks c
-                JOIN papers p ON c.paper_id = p.id,
+                       ROW_NUMBER() OVER (ORDER BY ts_rank(p.search_tsv, q) DESC) AS rank
+                FROM papers p
+                JOIN chunks c ON c.paper_id = p.id,
                      plainto_tsquery('english', %s) q
-                WHERE c.content_tsv @@ q
-                ORDER BY ts_rank(c.content_tsv, q) DESC
+                WHERE p.search_tsv @@ q
+                ORDER BY ts_rank(p.search_tsv, q) DESC
                 LIMIT %s
             ),
             rrf AS (
@@ -267,9 +271,9 @@ async def search_similar_chunks_hybrid(
                 ORDER BY score DESC
                 LIMIT %s
             )
-            SELECT c.id, c.content, c.context, c.paper_id, c.section_title, c.chunk_index,
+            SELECT c.id, p.abstract AS content, c.paper_id, c.section_title, c.chunk_index,
                    rrf.score AS similarity_score,
-                   p.arxiv_id, p.title, p.authors, p.categories
+                   p.arxiv_id, p.title, p.authors, p.categories, p.published_at, p.citation_count
             FROM rrf
             JOIN chunks c ON rrf.id = c.id
             JOIN papers p ON c.paper_id = p.id
@@ -439,10 +443,18 @@ async def corpus_stats(conn: psycopg.AsyncConnection) -> dict[str, Any]:
             (SELECT COUNT(DISTINCT a) FROM papers, UNNEST(authors) a)            AS distinct_authors,
             (SELECT MIN(published_at)::date FROM papers)                         AS earliest_publication,
             (SELECT MAX(published_at)::date FROM papers)                         AS latest_publication,
-            (SELECT COUNT(*) FROM papers WHERE published_at IS NULL)             AS papers_missing_date
+            (SELECT COUNT(*) FROM papers WHERE published_at IS NULL)             AS papers_missing_date,
+            (SELECT COUNT(*) FROM papers WHERE citation_count IS NOT NULL)       AS citation_ranked_papers
     """
     rows = await _fetch(conn, sql)
-    return rows[0] if rows else {}
+    if not rows:
+        return {}
+    row = rows[0]
+    row["note"] = (
+        "This corpus is a sample of arXiv: the most-cited cs.LG/AI/CL/CV papers per year "
+        "(citation_ranked_papers) plus a uniform hash sample of recent years, not every paper."
+    )
+    return row
 
 
 async def papers_by_category(

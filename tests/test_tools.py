@@ -83,7 +83,7 @@ async def test_web_search_empty_results_report_an_error():
 
 def test_tool_definitions_valid():
     """All tool definitions have required OpenAI function-calling fields."""
-    assert len(TOOL_DEFINITIONS) == 4
+    assert len(TOOL_DEFINITIONS) == 5
     for td in TOOL_DEFINITIONS:
         assert td["type"] == "function"
         assert "name" in td["function"]

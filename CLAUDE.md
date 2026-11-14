@@ -17,14 +17,21 @@ pytest tests/test_agent.py -v
 # Run RAGAS evaluation against live DB
 python -m eval.run_ragas --ci --limit 6
 
-# Stage 1: Load ArXiv papers into Neon (requires dataset + DATABASE_URL)
-DATABASE_URL="..." PYTHONPATH=. python3 -m ingestion.loader \
-  --file /path/to/arxiv-metadata-oai-snapshot.json \
-  --limit 50000 --categories cs.LG,cs.AI,cs.CL,cs.CV
+# Corpus v2 reload (full runbook: docs/operations.md "Corpus reload")
+PYTHONPATH=. python3 -m ingestion.fetch_citations --file <snapshot> --out data/citations.csv   # Semantic Scholar, 2016-2024
+DATABASE_URL="..." PYTHONPATH=. python3 -m ingestion.reset_corpus [--apply]                   # dry-run by default
+DATABASE_URL="..." PYTHONPATH=. python3 -m db.apply_migration db/migrations/004_corpus_v2.sql
 
-# Stage 2: Embed chunks — run on Kaggle/Colab GPU (see kaggle_ingestion.ipynb)
-# Neon free tier is 512 MB; embed ~10k papers to stay within limit
-DATABASE_URL="..." PYTHONPATH=. python3 -m ingestion.pipeline --limit 10000 --batch-size 200
+# Stage 1: Load ArXiv papers into Neon — most-cited per year 2016-2024, hash-sampled 2025+
+DATABASE_URL="..." PYTHONPATH=. python3 -m ingestion.loader \
+  --file /path/to/arxiv-metadata-oai-snapshot.json --categories cs.LG,cs.AI,cs.CL,cs.CV \
+  --min-year 2016 --per-year 10000 --rank-file data/citations.csv --hash-from-year 2025
+
+# Stage 2: Embed chunks — run on Kaggle/Colab GPU (see kaggle_ingestion.ipynb); CPU works for small deltas
+DATABASE_URL="..." PYTHONPATH=. python3 -m ingestion.pipeline --limit 2000 --batch-size 100
+
+# Nightly delta (what scheduled.yml runs): arXiv API -> hash sample -> upsert -> evict -> size check
+DATABASE_URL="..." PYTHONPATH=. python3 -m ingestion.fetch_recent --hours 30 --budget 100000
 
 # Apply hybrid search schema migration (tsvector + GIN index for BM25)
 psql $DATABASE_URL -f db/migrations/001_contextual_retrieval.sql
@@ -89,13 +96,15 @@ Neon Postgres (free tier: 512 MB) with pgvector. Three tables: `papers`, `chunks
 
 ### Ingestion (`ingestion/`)
 
+**Corpus v2 (2026-11):** the corpus is a *sample* of arXiv, not a window: the ~10k most-cited cs.LG/AI/CL/CV papers per year for 2016–2024 (Semantic Scholar `citationCount`, fetched once by `fetch_citations.py` into `data/citations.csv`) plus a uniform hash sample (`md5(arxiv_id) mod 10000 < threshold`, `sampling.py`) for 2025 onward where citations are too young to rank. `loader.py --per-year/--rank-file/--hash-from-year` applies both rules; `papers.citation_count` records the signal. `fetch_recent.py` is the nightly job (arXiv Atom API via `arxiv_api.py`, same hash rule, `insert_paper` upsert, eviction beyond `CORPUS_PAPER_BUDGET`, exit 1 over 400 MB). `reset_corpus.py` is the TRUNCATE-based wipe used for the reload (`rebalance.py --apply` is unusable on this tier: its CTAS backup cannot fit). The agent's `arxiv_search` tool fetches papers outside the sample live from the same API into `aux_results`, so "find this paper" works for all of arXiv while semantic search stays sample-bound. The reporter prompt says the corpus is a sample.
+
 Two-stage pipeline:
-1. `loader.py` — reads ArXiv JSONL snapshot, filters by category, writes to `papers` table (50k papers loaded)
+1. `loader.py` — reads ArXiv JSONL snapshot, filters by category and quota, writes to `papers` table
 
 **Date semantics (important):** `published_at` comes from `versions[0].created` (the RFC 2822 timestamp arXiv received v1), falling back to the `YYMM` prefix of the arXiv ID. It is *not* `update_date` — that field is the day the OAI metadata record was last touched, which is what `updated_at` stores. Loading `published_at` from `update_date` put 27.7% of the corpus in the wrong year and stamped 4,286 papers with 2019-2026, years in which this corpus (IDs 0704-1805) published nothing. `ingestion/backfill_dates.py` repairs rows loaded before the fix; `tests/test_publication_dates.py` guards it.
-2. `pipeline.py` — batched architecture: buffers N papers, embeds all chunks at once via `sentence-transformers` (nomic-embed-text-v2-moe, 768-dim), bulk-inserts into `chunks` with pgvector
+2. `pipeline.py` — batched architecture: buffers N papers, embeds `title + abstract` (`embed.document_text`) via `sentence-transformers` (nomic-embed-text-v2-moe), keeps the first 256 Matryoshka dims re-normalised (`embed.truncate_embedding`, `EMBED_DIM=256`), bulk-inserts into `chunks`. One chunk per abstract (`CHUNK_SIZE=4000` chars > arXiv's 1920 cap). `chunks` holds no text since migration 004: hybrid search reads `papers.abstract` and BM25 runs on `papers.search_tsv` (title + abstract). HNSW is not built by default — an exact scan at this size is fast and has better recall; build it only if the measured vector leg is over 100 ms (`docs/storage.md`, "Corpus v2")
 
-**Cloud embedding:** `kaggle_ingestion.ipynb` is a self-contained notebook for running Stage 2 on Kaggle/Colab free T4 GPU (~7 min for 10k papers). The M1 Mac is too slow for the MoE model without megablocks. Currently ~10k papers are embedded due to Neon's 512 MB free tier limit.
+**Cloud embedding:** `kaggle_ingestion.ipynb` is a self-contained notebook for running Stage 2 on Kaggle/Colab free T4 GPU (~7 min for 10k papers); its last cells measure DB size and the vector-leg `EXPLAIN ANALYZE` and optionally build HNSW. The M1 Mac is too slow for the MoE model without megablocks. Budget: ~3.5 KB per paper, keep the DB at or under 400 MB (~100k papers). Before the v2 reload the corpus was 50k papers from 2007–2018 with 40k embedded.
 
 **Connector:** `ArxivAbstractConnector` streams papers from the `papers` table (includes `id` in SELECT to avoid redundant per-paper lookups).
 
@@ -176,4 +185,4 @@ OTEL_EXPORTER_OTLP_ENDPOINT / OTEL_EXPORTER_OTLP_HEADERS  # optional trace expor
 
 ## CI (`.github/workflows/`)
 
-`ci.yml` — five jobs: `lint-and-test` (ruff + pytest, no secrets needed), `dependency-audit` (`pip-audit` with ID-pinned, commented ignores for unfixable findings + `npm audit --audit-level=high` + frontend build), `frontend-e2e` (Playwright against the built UI with `/chat/stream` mocked via `page.route` — no secrets, no quota; desktop + mobile viewports; plus `playwright.auth.config.js`, a second build with Supabase config that checks the sign-in gate and the Bearer header), `ragas-quality-gate` (runs against live Neon DB, requires all secrets), `keep-alive` (pings `HF_SPACE_URL/health` on push to main). `scheduled.yml` — every 6h polls `HF_SPACE_URL/ready` (keeps the free Space from sleeping and alerts if it's down); daily runs `scripts/probe_models.py`, one real 16-token completion per pinned model, because providers retire free models silently and `/models` lists models that 410.
+`ci.yml` — five jobs: `lint-and-test` (ruff + pytest, no secrets needed), `dependency-audit` (`pip-audit` with ID-pinned, commented ignores for unfixable findings + `npm audit --audit-level=high` + frontend build), `frontend-e2e` (Playwright against the built UI with `/chat/stream` mocked via `page.route` — no secrets, no quota; desktop + mobile viewports; plus `playwright.auth.config.js`, a second build with Supabase config that checks the sign-in gate and the Bearer header), `ragas-quality-gate` (runs against live Neon DB, requires all secrets), `keep-alive` (pings `HF_SPACE_URL/health` on push to main). `scheduled.yml` — every 6h polls `HF_SPACE_URL/ready` (keeps the free Space from sleeping and alerts if it's down); daily runs `scripts/probe_models.py`, one real 16-token completion per pinned model, because providers retire free models silently and `/models` lists models that 410. `backup.yml` — nightly GPG-AES256-encrypted dump (excludes chunk embeddings), kept 7 days as a CI artifact. `supabase-keepalive.yml` — queries the `keepalive` table with the anon key (bare `/rest/v1/` returns 401) so the free Supabase project isn't paused. `monitoring/drift.py` is a stub; drift checks are not implemented. Merge doc-only PRs with `[skip ci]` because the RAGAS gate is flaky under Groq rate limits. Do not open PRs unless asked.

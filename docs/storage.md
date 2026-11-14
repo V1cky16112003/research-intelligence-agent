@@ -158,3 +158,40 @@ If the corpus later grows past that, the next levers in order of preference are:
 binary quantization for the index only (keeping halfvec for reranking), dropping
 `chunks.content` in favour of joining `papers.abstract` at query time, and
 finally a paid Neon tier.
+
+## Corpus v2 (2026-11): 256-dim vectors, no duplicated text, HNSW optional
+
+The reload to the most-cited papers per year (plan: `docs/operations.md`,
+"Corpus reload") changed the per-paper footprint, which is what sets how many
+papers fit. `db/migrations/004_corpus_v2.sql` does three things:
+
+1. `chunks.embedding` becomes `halfvec(256)`. nomic-embed-text-v2-moe is
+   Matryoshka-trained, so the first 256 of its 768 dims, re-normalised, are a valid
+   embedding (Nomic reports ~1–2 benchmark points of loss). Vector payload drops
+   from 1544 to 520 bytes and the row now sits under the 2 KB TOAST threshold, so
+   the vector lives inline. `ingestion.embed.truncate_embedding` does the slice
+   for both documents and queries; `EMBED_DIM=256`.
+2. `chunks.content`, `context` and `content_tsv` are gone. One chunk per abstract
+   meant `content` was a copy of `papers.abstract`. BM25 now runs over
+   `papers.search_tsv` (title + abstract) and the hybrid query returns
+   `papers.abstract AS content` so the reranker and reporter are unchanged.
+3. No HNSW by default. The index is only an accelerator for the vector leg; an
+   exact scan over ~100k × 256 dims is tens of milliseconds and strictly better
+   recall. Measure first (the last notebook cell runs `EXPLAIN ANALYZE`); build
+   the index only if the leg is over 100 ms.
+
+| Per paper | v1 (halfvec 768, text in chunks) | v2 with HNSW | v2 without HNSW |
+| --- | --- | --- | --- |
+| vector payload | 1.5 KB | 0.5 KB | 0.5 KB |
+| HNSW | 2.0 KB | 0.7 KB | 0 |
+| chunk text + tsvector + GIN | 2.4 KB | 0 | 0 |
+| `papers` row + search GIN | 1.6 KB | ~2.1 KB | ~2.1 KB |
+| **total** | **7.9 KB** | **~3.5 KB** | **~2.8 KB** |
+
+Budget: stay at or under 400 MB so VACUUM, index builds and the nightly job have
+room. That is roughly 110k papers with HNSW, 140k without; the loader quota is
+10k per year for 2016 onward (~100k). The nightly job (`ingestion.fetch_recent`)
+evicts beyond `CORPUS_PAPER_BUDGET` and fails the workflow above 400 MB.
+
+**Measured after the reload:** _fill in `pg_database_size`, per-table sizes, and
+the vector-leg EXPLAIN timing here (Step D7/E1)._

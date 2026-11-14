@@ -8,6 +8,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 from typing import Callable
 
 logger = logging.getLogger(__name__)
@@ -20,7 +21,7 @@ async def rag_retrieval_tool(query: str, categories: str | None = None) -> str:
     Pipeline:
       1. Embed query with nomic-embed (search_query: prefix)
       2. Run hybrid RRF search: HNSW cosine + tsvector BM25 (falls back to pure vector if
-         content_tsv column not present, i.e. migration 001 not yet applied)
+         papers.search_tsv not present, i.e. migration 004 not yet applied)
       3. Rerank top-16 candidates with LLM gateway → return top 8
 
     Args:
@@ -227,6 +228,52 @@ async def sql_analytics_tool(
         return json.dumps({
             "tool": "sql_analytics", "error": str(e), "summary": {}, "results": [], "count": 0,
         })
+
+
+async def arxiv_search_tool(query: str, max_results: int = 8) -> str:
+    """
+    Search all of arXiv live (title/abstract keyword search via the arXiv API).
+
+    The embedded corpus is a sample, so a paper a user names may not be in it. This
+    tool fetches metadata for any arXiv paper at question time, zero storage. Results
+    route into `aux_results` like web_search. Keyword search only, not semantic.
+    """
+    from ingestion.arxiv_api import query as arxiv_query
+
+    max_results = max(1, min(int(max_results or 8), 20))  # aux block renders at most 25 rows
+    words = [w for w in re.sub(r"[^\w\s.-]", " ", query).split() if w]
+    if not words:
+        return json.dumps({"tool": "arxiv_search", "query": query, "error": "empty query", "results": [], "count": 0})
+    # arXiv IDs go straight to id lookup; otherwise AND the words over all fields.
+    if len(words) == 1 and re.fullmatch(r"\d{4}\.\d{4,5}", words[0]):
+        search = f"id:{words[0]}"
+    else:
+        search = " AND ".join(f"all:{w}" for w in words[:12])
+    try:
+        papers = await asyncio.to_thread(arxiv_query, search, max_results)
+    except Exception as e:
+        logger.error("arXiv search failed: %s", e)
+        return json.dumps({"tool": "arxiv_search", "query": query, "error": str(e), "results": [], "count": 0})
+    results = [
+        {
+            "arxiv_id": p["arxiv_id"],
+            "title": p["title"],
+            "authors": p["authors"][:6],
+            "published": p["published_at"].date().isoformat() if p.get("published_at") else None,
+            "categories": p["categories"][:4],
+            "abstract": p["abstract"][:600],
+        }
+        for p in papers
+    ]
+    if not results:
+        return json.dumps({"tool": "arxiv_search", "query": query, "error": "arXiv returned no results", "results": [], "count": 0})
+    return json.dumps({
+        "tool": "arxiv_search",
+        "query": query,
+        "summary": {"note": "Live arXiv API results (keyword match over all of arXiv, not the embedded corpus)."},
+        "results": results,
+        "count": len(results),
+    }, default=str)
 
 
 async def web_search_tool(query: str) -> str:
@@ -467,6 +514,21 @@ TOOL_DEFINITIONS = [
     {
         "type": "function",
         "function": {
+            "name": "arxiv_search",
+            "description": "Look up papers on all of arXiv by title words, keywords or arXiv ID via the live arXiv API. Use when the user names a specific paper, asks about a paper that rag_retrieval did not find, or wants the newest papers on a topic. Keyword match, not semantic.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Title words, keywords, or an arXiv ID like 2106.09685"},
+                    "max_results": {"type": "integer", "description": "Number of papers to return (default 8, max 20)"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "web_search",
             "description": "Search the web for recent or out-of-corpus information. Use when the question is about current events, recent papers not in the corpus, or general knowledge.",
             "parameters": {
@@ -507,5 +569,6 @@ TOOL_DISPATCH: dict[str, Callable] = {
     "rag_retrieval": rag_retrieval_tool,
     "sql_analytics": sql_analytics_tool,
     "web_search": web_search_tool,
+    "arxiv_search": arxiv_search_tool,
     "graph_query": graph_query_tool,
 }

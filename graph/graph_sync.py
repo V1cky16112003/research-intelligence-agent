@@ -62,8 +62,12 @@ async def sync_papers_to_graph(driver, papers: list[dict]) -> int:
     return count
 
 
-async def run_sync(limit: int = 50_000) -> dict:
-    """Fetch papers from Postgres and sync them into Neo4j."""
+async def run_sync(limit: int = 50_000, since_hours: int | None = None) -> dict:
+    """Fetch papers from Postgres and sync them into Neo4j.
+
+    `since_hours` restricts to rows inserted recently (papers.created_at), which is
+    what the nightly job passes so it only MERGEs the newcomers.
+    """
     from db.connection import get_connection, init_pool
     from graph.neo4j_client import get_driver
 
@@ -72,10 +76,17 @@ async def run_sync(limit: int = 50_000) -> dict:
 
     async with get_connection() as conn:
         async with conn.cursor() as cur:
-            await cur.execute(
-                "SELECT arxiv_id, title, authors, categories FROM papers LIMIT %s",
-                (limit,),
-            )
+            if since_hours:
+                await cur.execute(
+                    "SELECT arxiv_id, title, authors, categories FROM papers "
+                    "WHERE created_at >= NOW() - make_interval(hours => %s) LIMIT %s",
+                    (since_hours, limit),
+                )
+            else:
+                await cur.execute(
+                    "SELECT arxiv_id, title, authors, categories FROM papers LIMIT %s",
+                    (limit,),
+                )
             col_names = [d[0] for d in cur.description]
             rows = await cur.fetchall()
             papers = [dict(zip(col_names, row)) for row in rows]
@@ -88,10 +99,11 @@ async def run_sync(limit: int = 50_000) -> dict:
 def parse_args():
     p = argparse.ArgumentParser(description="Sync papers table into Neo4j graph")
     p.add_argument("--limit", type=int, default=50_000)
+    p.add_argument("--since-hours", type=int, help="Only papers inserted in the last N hours (nightly job)")
     return p.parse_args()
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     args = parse_args()
-    asyncio.run(run_sync(limit=args.limit))
+    asyncio.run(run_sync(limit=args.limit, since_hours=args.since_hours))
