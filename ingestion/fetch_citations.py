@@ -57,12 +57,16 @@ def fetch_batch(client: httpx.Client, ids: list[str], max_tries: int = 6) -> dic
     """arxiv_id -> citationCount for one batch; unknown IDs map to 0."""
     body = {"ids": [f"ARXIV:{i}" for i in ids]}
     for attempt in range(max_tries):
-        resp = client.post(S2_BATCH_URL, params={"fields": "citationCount"}, json=body)
-        if resp.status_code == 200:
-            data = resp.json()
-            return {i: (p or {}).get("citationCount") or 0 for i, p in zip(ids, data)}
+        try:
+            resp = client.post(S2_BATCH_URL, params={"fields": "citationCount"}, json=body)
+            if resp.status_code == 200:
+                data = resp.json()
+                return {i: (p or {}).get("citationCount") or 0 for i, p in zip(ids, data)}
+            why = f"HTTP {resp.status_code}"
+        except httpx.HTTPError as e:  # connection resets, timeouts: retry like a 5xx
+            why = type(e).__name__
         wait = min(2 ** attempt * 5, 120)
-        logger.warning("S2 %s on batch (attempt %d), sleeping %ds", resp.status_code, attempt + 1, wait)
+        logger.warning("S2 %s on batch (attempt %d), sleeping %ds", why, attempt + 1, wait)
         time.sleep(wait)
     raise RuntimeError(f"Semantic Scholar kept failing after {max_tries} tries")
 
