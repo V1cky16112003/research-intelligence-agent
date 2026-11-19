@@ -26,12 +26,12 @@ from eval.run_ragas import (
 
 
 def test_golden_set_loads():
-    """Golden set file exists and has 20 valid questions."""
+    """Golden set file exists and has 26 valid questions (20 classic + 6 post-2021 for corpus v2)."""
     path = Path("eval/golden_set.json")
     assert path.exists(), "eval/golden_set.json not found"
     with open(path) as f:
         data = json.load(f)
-    assert len(data) == 20
+    assert len(data) == 26
     for item in data:
         assert "question" in item
         assert "ground_truth" in item
