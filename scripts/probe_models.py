@@ -22,6 +22,8 @@ from agent.gateway import LLMGateway
 PROBES = [
     ("groq", "GROQ_API_KEY", "https://api.groq.com/openai/v1",
      os.getenv("GROQ_MODEL") or LLMGateway.GROQ_MODEL),
+    ("groq-fallback", "GROQ_API_KEY", "https://api.groq.com/openai/v1",
+     LLMGateway.GROQ_FALLBACK_MODEL),
     ("nvidia_nim", "NVIDIA_NIM_API_KEY", "https://integrate.api.nvidia.com/v1",
      os.getenv("NIM_MODEL") or LLMGateway.NIM_MODEL),
     ("gemini", "GEMINI_API_KEY", "https://generativelanguage.googleapis.com/v1beta/openai/",

@@ -65,7 +65,7 @@ async def test_groq_and_nim_429_falls_back_to_gemini():
     gw._with_retry = mock_retry
     result = await gw.chat([{"role": "user", "content": "hi"}], cache=False)
     assert result["provider"] == "gemini"
-    assert call_order == ["groq", "nvidia_nim", "gemini"]
+    assert call_order == ["groq", "groq", "nvidia_nim", "gemini"]
 
 
 @pytest.mark.asyncio
@@ -84,7 +84,7 @@ async def test_groq_429_falls_back_to_nim():
     result = await gw.chat([{"role": "user", "content": "hi"}], cache=False)
     assert result["provider"] == "nvidia_nim"
     assert result["model"] == LLMGateway.NIM_MODEL
-    assert call_order == ["groq", "nvidia_nim"]
+    assert call_order == ["groq", "groq", "nvidia_nim"]
 
 
 @pytest.mark.asyncio
@@ -129,7 +129,11 @@ async def test_nim_model_override():
     result = await gw.chat([{"role": "user", "content": "hi"}], cache=False)
     assert result["provider"] == "nvidia_nim"
     assert result["model"] == "meta/llama-3.3-70b-instruct"
-    assert call_order == [("groq", LLMGateway.GROQ_MODEL), ("nvidia_nim", "meta/llama-3.3-70b-instruct")]
+    assert call_order == [
+        ("groq", LLMGateway.GROQ_MODEL),
+        ("groq", LLMGateway.GROQ_FALLBACK_MODEL),
+        ("nvidia_nim", "meta/llama-3.3-70b-instruct"),
+    ]
 
 
 @pytest.mark.asyncio
@@ -148,7 +152,7 @@ async def test_gemini_disabled_raises_after_nim_exhausted():
     gw._with_retry = mock_retry
     with pytest.raises(GatewayExhaustedError):
         await gw.chat([{"role": "user", "content": "hi"}], cache=False)
-    assert call_order == ["groq", "nvidia_nim"]  # gemini never attempted
+    assert call_order == ["groq", "groq", "nvidia_nim"]  # gemini never attempted
 
 
 @pytest.mark.asyncio
@@ -214,7 +218,7 @@ def test_groq_model_is_not_a_decommissioned_llama():
     from agent.gateway import LLMGateway
 
     assert not LLMGateway.GROQ_MODEL.startswith("llama-")
-    assert LLMGateway.GROQ_MODEL == "openai/gpt-oss-120b"
+    assert LLMGateway.GROQ_MODEL == "qwen/qwen3.8-27b"
 
 
 @pytest.mark.asyncio
@@ -276,3 +280,93 @@ def test_settings_expose_model_overrides():
     from app.main import Settings
     s = Settings(_env_file=None, groq_model="a", nim_model="b")
     assert (s.groq_model, s.nim_model) == ("a", "b")
+
+
+def _status_error(code: int):
+    from openai import APIStatusError
+    return APIStatusError(f"http {code}", response=MagicMock(status_code=code), body={})
+
+
+@pytest.mark.asyncio
+async def test_second_groq_model_answers_before_leaving_groq():
+    """A 429 on the primary Groq model retries on the second Groq model (own token quota)
+    and never touches NIM or Gemini."""
+    gw = LLMGateway(groq_api_key="fake", nvidia_api_key="fake", gemini_api_key="fake")
+    seen = []
+
+    async def mock_retry(client, model, messages, temperature, max_tokens, tools, provider_name):
+        seen.append(model)
+        if model == LLMGateway.GROQ_MODEL:
+            raise RateLimitError("rate limited", response=MagicMock(status_code=429), body={})
+        return _make_response("fallback answer")
+
+    gw._with_retry = mock_retry
+    result = await gw.chat([{"role": "user", "content": "hi"}], cache=False)
+    assert (result["provider"], result["model"]) == ("groq", LLMGateway.GROQ_FALLBACK_MODEL)
+    assert seen == [LLMGateway.GROQ_MODEL, LLMGateway.GROQ_FALLBACK_MODEL]
+
+
+@pytest.mark.asyncio
+async def test_second_groq_tier_can_be_disabled():
+    gw = LLMGateway(groq_api_key="f", nvidia_api_key="f", gemini_api_key="f", groq_fallback_model="")
+    seen = []
+
+    async def mock_retry(client, model, messages, temperature, max_tokens, tools, provider_name):
+        seen.append(provider_name)
+        if provider_name == "groq":
+            raise RateLimitError("rate limited", response=MagicMock(status_code=429), body={})
+        return _make_response()
+
+    gw._with_retry = mock_retry
+    await gw.chat([{"role": "user", "content": "hi"}], cache=False)
+    assert seen == ["groq", "nvidia_nim"]
+
+
+@pytest.mark.asyncio
+async def test_circuit_opens_on_410_and_skips_dead_tier():
+    """A retired model (410) is tried once, then skipped on later calls instead of
+    costing a wasted request every time."""
+    gw = LLMGateway(groq_api_key="f", nvidia_api_key="f", gemini_api_key="f")
+    calls = []
+
+    async def mock_retry(client, model, messages, temperature, max_tokens, tools, provider_name):
+        calls.append(provider_name)
+        if provider_name == "nvidia_nim":
+            raise _status_error(410)
+        if provider_name == "groq":
+            raise RateLimitError("rate limited", response=MagicMock(status_code=429), body={})
+        return _make_response()
+
+    gw._with_retry = mock_retry
+    msg = [{"role": "user", "content": "hi"}]
+    await gw.chat(msg, cache=False)
+    assert calls == ["groq", "groq", "nvidia_nim", "gemini"]
+    calls.clear()
+    await gw.chat(msg, cache=False)
+    assert calls == ["groq", "groq", "gemini"]  # NIM skipped
+
+
+@pytest.mark.asyncio
+async def test_circuit_not_tripped_by_429_and_expires(monkeypatch):
+    import agent.gateway as gwmod
+    gw = LLMGateway(groq_api_key="f", nvidia_api_key="f", gemini_api_key="f")
+    gw._trip_breaker("groq", "m", RateLimitError("x", response=MagicMock(status_code=429), body={}))
+    assert gw._open_until == {}
+    gw._trip_breaker("nvidia_nim", "m", _status_error(404))
+    assert ("nvidia_nim", "m") in gw._open_until
+    # expiry: past the deadline the tier is active again
+    real = gwmod.time.monotonic()
+    monkeypatch.setattr(gwmod.time, "monotonic", lambda: real + LLMGateway.BREAKER_GONE_SECONDS + 1)
+    assert gw._open_until[("nvidia_nim", "m")] <= gwmod.time.monotonic()
+
+
+@pytest.mark.asyncio
+async def test_all_circuits_open_still_tries_every_tier():
+    """Never fail without a call: if every breaker is open, ignore them."""
+    gw = LLMGateway(groq_api_key="f", nvidia_api_key="f", gemini_api_key="f")
+    for p, m in [("groq", LLMGateway.GROQ_MODEL), ("groq", LLMGateway.GROQ_FALLBACK_MODEL),
+                 ("nvidia_nim", LLMGateway.NIM_MODEL), ("gemini", LLMGateway.GEMINI_MODEL)]:
+        gw._trip_breaker(p, m, _status_error(410))
+    gw._with_retry = AsyncMock(return_value=_make_response("still works"))
+    result = await gw.chat([{"role": "user", "content": "hi"}], cache=False)
+    assert result["content"] == "still works"

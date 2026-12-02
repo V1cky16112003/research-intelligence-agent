@@ -160,8 +160,9 @@ def test_judge_model_defaults_to_a_groq_model_with_a_separate_quota_bucket():
     from agent.gateway import LLMGateway
 
     args = parse_args([])
-    assert args.judge_model == "openai/gpt-oss-20b"
-    assert args.judge_model != LLMGateway.GROQ_MODEL
+    assert args.judge_model == "openai/gpt-oss-120b"
+    # Never a model in the generation chain — it would grade its own answers.
+    assert args.judge_model not in (LLMGateway.GROQ_MODEL, LLMGateway.GROQ_FALLBACK_MODEL)
 
 
 @pytest.mark.asyncio

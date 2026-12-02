@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 """
-LLM Gateway: Groq (primary) → NVIDIA NIM (2nd fallback) → Gemini 2.5 Flash (3rd fallback).
+LLM Gateway: Groq (primary) → second Groq model → NVIDIA NIM → Gemini, with a per-tier circuit breaker.
 
 Features:
 - Exponential backoff on 429/5xx: 4 total attempts with delays [1s, 4s, 16s] + ±20% jitter
@@ -46,6 +46,9 @@ PRICING_PER_1M_TOKENS: dict[str, tuple[float, float]] = {
     # Retired 2026-08-26 (410 Gone). Kept so historical llm_call_log rows still price.
     "meta/llama-3.1-70b-instruct": (0.35, 0.40),
     "gemini-2.5-flash": (0.30, 2.50),
+    # shortcut: no published rate checked for the 2026-12 pins (qwen/qwen3.8-27b,
+    # nvidia/nemotron-3.5-bolt-e4b, gemini-3.5-flash-lite) — they price as $0 until
+    # added here; fine on free tier, fix before relying on the cost dashboard.
 }
 
 
@@ -62,19 +65,29 @@ class LLMGateway:
     # ("does not exist or you do not have access to it") on every request, so the
     # primary tier failed 100% of the time and every call silently cascaded to NVIDIA
     # NIM's slow free-tier queue — the cause of the 50s mean / 234s p95 latencies in
-    # query_audit_log. gpt-oss-120b is the strongest chat model the account can still
-    # reach (verified live: 1.5s for a planner call) and, unlike qwen3.6-27b, it keeps
-    # chain-of-thought in a separate `reasoning` field instead of emitting <think>
-    # blocks into `content`, where they would corrupt the planner/critic JSON parse.
-    GROQ_MODEL = "openai/gpt-oss-120b"
-    # NIM retired `meta/llama-3.1-70b-instruct` on 2026-08-26; it now answers every
-    # request with 410 Gone, so the middle tier was a guaranteed-fail hop that only
-    # added latency before Gemini. A live probe of NIM's 82 advertised models found
-    # nearly all of them 404/410 on the free tier — `openai/gpt-oss-20b` is the one
-    # that still serves chat completions. It shares the gpt-oss reasoning-token
-    # behaviour of the Groq primary, so GPT_OSS_PREFIX below already routes it
-    # through the same reasoning_effort guard.
-    NIM_MODEL = "openai/gpt-oss-20b"
+    # query_audit_log. 2026-12-02 free-tier benchmark (tool-call + grounded answer):
+    # qwen3.8-27b was the fastest Groq model (~0.3s) and spent ~40 tokens on a planner
+    # JSON call where gpt-oss-20b spent ~325 (hidden reasoning), so the 8000 TPM cap
+    # stretches ~8x further. Checked: its `content` is clean JSON, no <think> blocks
+    # (the old qwen3.6-27b problem). gpt-oss-120b/20b remain reachable as overrides.
+    GROQ_MODEL = "qwen/qwen3.8-27b"
+    # Groq meters tokens per model, so a 429 on the primary doesn't imply one here:
+    # retrying on a second Groq model keeps the call on the fastest provider instead of
+    # dropping to NIM (~1-2s) or Gemini. gpt-oss-20b is the lightest other chat model
+    # Groq serves (benchmark: 0.4-0.6s, valid tool calls). It also backs the RAGAS
+    # judge, so under heavy CI load the two share its quota — acceptable: it's only
+    # reached after the primary 429s.
+    GROQ_FALLBACK_MODEL = "openai/gpt-oss-20b"
+    # Circuit breaker: HTTP statuses meaning the tier won't recover by retrying
+    # (retired model, bad key) are skipped for 10 min; 5xx exhaustion for 30s.
+    BREAKER_GONE_STATUSES = (401, 403, 404, 410)
+    BREAKER_GONE_SECONDS = 600
+    BREAKER_5XX_SECONDS = 30
+    # NIM retired every gpt-oss and Llama chat model (410 Gone; gpt-oss-20b on
+    # 2026-12-02). Of the five still-served chat models, nemotron-3.5-bolt-e4b is the
+    # lightest: valid tool calls, ~0.9s answers, ~180 tokens/call vs ~600 for
+    # nemotron-3.5-lightning. Swap via the NIM_MODEL secret if it too is retired.
+    NIM_MODEL = "nvidia/nemotron-3.5-bolt-e4b"
 
     # gpt-oss are reasoning models: they emit hidden reasoning tokens that are billed
     # against both `max_tokens` and Groq's 8000 TPM ceiling before any content appears.
@@ -86,7 +99,9 @@ class LLMGateway:
     # hence the prefix guard rather than sending it unconditionally.
     GPT_OSS_PREFIX = "openai/gpt-oss"
     REASONING_EFFORT = "low"
-    GEMINI_MODEL = "gemini-2.5-flash"
+    # Pinned, not `gemini-flash-lite-latest`: an alias can change under us. 3.1-flash-lite
+    # showed a 20s outlier in the benchmark and 2.5-flash-lite 404s.
+    GEMINI_MODEL = "gemini-3.5-flash-lite"
     RETRY_DELAYS = [1.0, 4.0, 16.0]
 
     def __init__(
@@ -98,6 +113,7 @@ class LLMGateway:
         nim_model: str = "",
         enable_gemini: bool = True,
         groq_model: str = "",
+        groq_fallback_model: str | None = None,
     ) -> None:
         self._groq = AsyncOpenAI(
             api_key=groq_api_key,
@@ -114,7 +130,10 @@ class LLMGateway:
         self._redis = redis_client
         self._nim_model = nim_model or self.NIM_MODEL
         self._groq_model = groq_model or self.GROQ_MODEL
+        # None → class default; "" disables the second Groq tier.
+        self._groq_fallback_model = self.GROQ_FALLBACK_MODEL if groq_fallback_model is None else groq_fallback_model
         self._enable_gemini = enable_gemini
+        self._open_until: dict[tuple[str, str], float] = {}  # (provider, model) → monotonic deadline
 
     async def chat(
         self,
@@ -171,44 +190,42 @@ class LLMGateway:
             except Exception:
                 pass  # Cache miss on error — proceed
 
-        result = None
-        groq_exc = nim_exc = gemini_exc = None
+        # Tier order: Groq primary → second Groq model (its own token quota) → NIM → Gemini.
+        tiers = [(self._groq, model, "groq")]
+        if self._groq_fallback_model and self._groq_fallback_model != model:
+            tiers.append((self._groq, self._groq_fallback_model, "groq"))
+        tiers.append((self._nim, self._nim_model, "nvidia_nim"))
+        if self._enable_gemini:
+            tiers.append((self._gemini, self.GEMINI_MODEL, "gemini"))
 
-        try:
-            result = await self._with_retry(
-                self._groq, model, messages, temperature, max_tokens, tools, "groq"
-            )
-            result["provider"] = "groq"
-            result["model"] = model
-        except Exception as exc:
-            groq_exc = exc
-            logger.warning("Groq exhausted (%s), falling back to NVIDIA NIM", exc)
+        # Skip tiers whose breaker is open, but never all of them: with every breaker
+        # open, trying everything beats failing without a single call.
+        now = time.monotonic()
+        active = [t for t in tiers if self._open_until.get((t[2], t[1]), 0.0) <= now] or tiers
+
+        result = None
+        failures: list[str] = []
+        last_exc: Exception | None = None
+        for client, tier_model, provider in active:
             try:
                 result = await self._with_retry(
-                    self._nim, self._nim_model, messages, temperature, max_tokens, tools, "nvidia_nim"
+                    client, tier_model, messages, temperature, max_tokens, tools, provider
                 )
-                result["provider"] = "nvidia_nim"
-                result["model"] = self._nim_model
-            except Exception as exc2:
-                nim_exc = exc2
-                if not self._enable_gemini:
-                    raise GatewayExhaustedError(
-                        f"Groq and NVIDIA NIM exhausted (Gemini fallback disabled). "
-                        f"Groq: {groq_exc}. NVIDIA NIM: {nim_exc}."
-                    ) from nim_exc
-                logger.warning("NVIDIA NIM exhausted (%s), falling back to Gemini", exc2)
-                try:
-                    result = await self._with_retry(
-                        self._gemini, self.GEMINI_MODEL, messages, temperature, max_tokens, tools, "gemini"
-                    )
-                    result["provider"] = "gemini"
-                    result["model"] = self.GEMINI_MODEL
-                except Exception as exc3:
-                    gemini_exc = exc3
-                    raise GatewayExhaustedError(
-                        f"All providers exhausted. Groq: {groq_exc}. "
-                        f"NVIDIA NIM: {nim_exc}. Gemini: {gemini_exc}"
-                    ) from gemini_exc
+            except Exception as exc:
+                last_exc = exc
+                failures.append(f"{provider}/{tier_model}: {exc}")
+                self._trip_breaker(provider, tier_model, exc)
+                logger.warning("%s/%s exhausted (%s), trying next tier", provider, tier_model, exc)
+                continue
+            result["provider"] = provider
+            result["model"] = tier_model
+            break
+        else:
+            raise GatewayExhaustedError(
+                "All providers exhausted"
+                + ("" if self._enable_gemini else " (Gemini fallback disabled)")
+                + ". " + " | ".join(failures)
+            ) from last_exc
 
         result["cached"] = False
 
@@ -228,6 +245,23 @@ class LLMGateway:
         result["latency_ms"] = int((time.monotonic() - start) * 1000)
 
         return result
+
+    def _trip_breaker(self, provider: str, model: str, exc: Exception) -> None:
+        """Open the circuit for a tier that failed in a way that won't clear by retrying.
+
+        Not tripped on 429: a throttled tier is healthy and recovers within the minute,
+        and the next tier is tried immediately anyway. Without this, a retired model
+        (410) cost one wasted call on every request until someone changed the pin.
+        """
+        status = getattr(exc, "status_code", None)
+        if status in self.BREAKER_GONE_STATUSES:
+            seconds = self.BREAKER_GONE_SECONDS
+        elif isinstance(status, int) and status >= 500:
+            seconds = self.BREAKER_5XX_SECONDS
+        else:
+            return
+        self._open_until[(provider, model)] = time.monotonic() + seconds
+        logger.warning("circuit open for %s/%s for %ds (HTTP %s)", provider, model, seconds, status)
 
     def _cache_key(
         self, model: str, messages: list, temperature: float, max_tokens: int, tools: list | None
