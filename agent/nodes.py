@@ -32,6 +32,7 @@ Available tools:
     - experiments: RAGAS eval metrics summary (faithfulness, relevancy) — use for "how well does the system perform", evaluation quality
     - cost_by_node: $ cost and latency per agent node (planner/executor/critic/reporter) per day — use for "how much does this cost", "which node is slow/expensive"
     - retry_overhead: cost/latency caused by Critic-triggered retries vs the happy path — use for "how much do retries cost"
+- arxiv_search: Look up any paper on arXiv by title words, keywords or arXiv ID (live API, keyword match). The corpus is a sample, so use this when the user names a specific paper, when rag_retrieval is likely to miss it, or for the very newest papers on a topic.
 - web_search: Search the web for recent or out-of-corpus information.
 - graph_query: Answer relational questions via the co-authorship/category knowledge graph.
   query_type options (pass "value" arg with the author name or category code):
@@ -72,6 +73,7 @@ REPORTER_SYSTEM = """You are a research report writer. Answer the question using
 - Be specific and factual, citing papers by title and arxiv_id when available
 - If SQL results are present, include relevant statistics
 - If the SQL Analytics Summary has a "note" (e.g. the corpus date range when nothing matched), state it — it explains the result
+- The corpus is a sample of arXiv (the most-cited CS papers per year, plus a uniform sample of recent years), not all of arXiv: phrase counts and trends as "in this corpus", and a paper being absent means it was not sampled, not that it does not exist
 - Keep the answer focused and under 400 words
 - End with a brief "Sources" list if there are citations"""
 
@@ -198,6 +200,7 @@ def _build_context(
         label = {
             "graph_query": "Knowledge Graph Results",
             "web_search": "Web Search Results",
+            "arxiv_search": "arXiv API Results (live, outside the embedded corpus)",
         }.get(entry.get("tool", ""), f"{entry.get('tool', 'Tool')} Results")
         rows = entry.get("results") or []
         if not rows:

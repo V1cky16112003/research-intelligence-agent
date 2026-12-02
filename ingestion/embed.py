@@ -8,14 +8,21 @@ Strategy: recursive character split at 512 tokens with ~10% overlap (50 chars).
 For abstracts (~200 words), most will be a single chunk.
 """
 import logging
+import math
 import os
 from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
 EMBED_MODEL = os.getenv("EMBED_MODEL", "nomic-ai/nomic-embed-text-v2-moe")
-EMBED_DIM = int(os.getenv("EMBED_DIM", "768"))
-CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "512"))
+# nomic-embed-text-v2-moe emits 768 dims and was trained with Matryoshka loss, so
+# the first EMBED_DIM dims (re-normalised) are a valid, ~3x smaller embedding.
+# 256 keeps a halfvec row under Postgres's 2 KB TOAST threshold (docs/storage.md).
+MODEL_DIM = 768
+EMBED_DIM = int(os.getenv("EMBED_DIM", "256"))
+# arXiv caps abstracts at 1920 chars and the model's window is 512 tokens (~2000
+# chars), so one chunk per paper; the storage budget in docs/storage.md assumes it.
+CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "4000"))
 CHUNK_OVERLAP = int(os.getenv("CHUNK_OVERLAP", "50"))
 
 
@@ -89,6 +96,13 @@ def chunk_text(text: str, doc_id: str, section_title: str = "abstract") -> list[
     ]
 
 
+def truncate_embedding(vec: list[float], dim: int = EMBED_DIM) -> list[float]:
+    """Matryoshka slice: keep the first `dim` dims and re-normalise to unit length."""
+    head = list(vec[:dim])
+    norm = math.sqrt(sum(x * x for x in head)) or 1.0
+    return [x / norm for x in head]
+
+
 def embed_chunks(chunks: list[Chunk], batch_size: int = 256) -> list[tuple[Chunk, list[float]]]:
     """
     Embed a list of chunks. Returns (chunk, embedding) pairs.
@@ -102,7 +116,13 @@ def embed_chunks(chunks: list[Chunk], batch_size: int = 256) -> list[tuple[Chunk
         for c in chunks
     ]
     embeddings = model.encode(texts, normalize_embeddings=True, show_progress_bar=False, batch_size=batch_size)
-    return list(zip(chunks, embeddings.tolist()))
+    return [(c, truncate_embedding(e)) for c, e in zip(chunks, embeddings.tolist())]
+
+
+def document_text(title: str, abstract: str) -> str:
+    """Text embedded and BM25-indexed per paper: title first, since it carries the densest signal."""
+    title, abstract = (title or "").strip(), (abstract or "").strip()
+    return f"{title}\n\n{abstract}" if title else abstract
 
 
 def embed_query(query: str) -> list[float]:
@@ -116,4 +136,4 @@ def embed_query(query: str) -> list[float]:
         normalize_embeddings=True,
         show_progress_bar=False,
     )
-    return embedding[0].tolist()
+    return truncate_embedding(embedding[0].tolist())

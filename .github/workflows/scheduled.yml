@@ -6,6 +6,7 @@ on:
   schedule:
     - cron: "17 */6 * * *"   # keep-warm + readiness, every 6h
     - cron: "41 7 * * *"     # model probe, daily
+    - cron: "17 5 * * *"     # nightly arXiv ingestion
   workflow_dispatch:
 
 env:
@@ -15,7 +16,7 @@ jobs:
   keep-warm:
     name: Keep HF Space warm + readiness
     runs-on: ubuntu-latest
-    if: github.event.schedule != '41 7 * * *'
+    if: github.event.schedule == '17 */6 * * *' || github.event_name == 'workflow_dispatch'
     steps:
       - name: Ping /ready
         run: |
@@ -34,7 +35,7 @@ jobs:
   model-probe:
     name: Probe pinned LLM models
     runs-on: ubuntu-latest
-    if: github.event.schedule != '17 */6 * * *'
+    if: github.event.schedule == '41 7 * * *' || github.event_name == 'workflow_dispatch'
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -48,3 +49,31 @@ jobs:
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
           NVIDIA_NIM_API_KEY: ${{ secrets.NVIDIA_NIM_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+
+  nightly-ingest:
+    name: Nightly arXiv ingestion
+    runs-on: ubuntu-latest
+    if: github.event.schedule == '17 5 * * *' || github.event_name == 'workflow_dispatch'
+    timeout-minutes: 120
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      NEO4J_URI: ${{ secrets.NEO4J_URI }}
+      NEO4J_USER: ${{ secrets.NEO4J_USER }}
+      NEO4J_PASSWORD: ${{ secrets.NEO4J_PASSWORD }}
+      # Same hash rule the bulk loader applied to 2025+ (it prints the threshold it used).
+      CORPUS_HASH_THRESHOLD: ${{ vars.CORPUS_HASH_THRESHOLD || '1050' }}
+      CORPUS_PAPER_BUDGET: ${{ vars.CORPUS_PAPER_BUDGET || '100000' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Fetch yesterday's papers, keep the hash sample, evict beyond budget
+        run: python -m ingestion.fetch_recent --hours 30 --max-mb 400
+      - name: Embed the newcomers (CPU)
+        run: python -m ingestion.pipeline --limit 2000 --batch-size 100
+      - name: Sync new papers into Neo4j
+        if: env.NEO4J_URI != ''
+        run: python -m graph.graph_sync --since-hours 36 --limit 5000

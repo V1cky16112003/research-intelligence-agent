@@ -42,3 +42,4 @@ graphify-out/
 .serena/
 .playwright-mcp/
 *.swp
+data/

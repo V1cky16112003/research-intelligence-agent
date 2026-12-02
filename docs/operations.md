@@ -95,3 +95,39 @@ live site 401s every question.
 Rollback: delete `SUPABASE_URL` from the Space (API opens again), then the Vercel vars.
 The built-in mailer sends ~2 emails/hour on the free tier; add custom SMTP (e.g. a
 free Resend account) if magic links matter.
+
+## Corpus reload (v2: most-cited papers per year)
+
+Plan of record and rationale: `docs/storage.md` ("Corpus v2") and the execution
+plan doc. Vector search returns nothing between steps 3 and 6, so pick a quiet
+window. Every command needs `DATABASE_URL` and `PYTHONPATH=.`.
+
+1. **Snapshot.** `kaggle datasets download -d Cornell-University/arxiv --unzip`
+   into `~/datasets/arxiv-<yyyy-mm>/` (≈5.5 GB, refreshed weekly).
+2. **Citations.** `python -m ingestion.fetch_citations --file <snapshot> --out data/citations.csv`
+   (2016–2024; resumable; ~11 min with `S2_API_KEY`, ~5.5 h keyless).
+3. **Backup, then reset.** Trigger `backup.yml` manually. Then
+   `python -m ingestion.reset_corpus` (dry-run) and `--apply`: drops the HNSW
+   index and TRUNCATEs `chunks` and `papers`. Do not use `rebalance.py --apply`.
+4. **Migrate.** `python -m db.apply_migration db/migrations/004_corpus_v2.sql`.
+   Deploy the branch to the Space right after (`git push space main`); the old
+   query reads `chunks.content`, which no longer exists.
+5. **Load.** `python -m ingestion.loader --file <snapshot> --categories cs.LG,cs.AI,cs.CL,cs.CV --min-year 2016 --per-year 10000 --rank-file data/citations.csv --hash-from-year 2025`.
+   Note the printed hash thresholds: set the 2025+ value as the repo variable
+   `CORPUS_HASH_THRESHOLD` so the nightly job samples at the same density.
+6. **Embed.** Kaggle T4, `kaggle_ingestion.ipynb`, Run All (~70 min for 100k).
+   Resumable: already-embedded papers are skipped.
+7. **Measure.** Last notebook cells: size and the vector-leg `EXPLAIN ANALYZE`.
+   Abort rule: over 400 MB, evict the lowest-cited papers before anything else.
+   Over 100 ms on the vector leg, build HNSW (cell provided).
+8. **Graph.** Wipe Neo4j (`MATCH (n) DETACH DELETE n` in batches) and
+   `python -m graph.graph_sync --limit 150000`. AuraDB free caps at 200k nodes.
+9. **Caches.** Upstash `FLUSHDB`; cached answers describe the old corpus.
+10. **Golden set.** Re-run `python -m eval.run_ragas --limit 20`, replace
+    questions whose evidence is gone, add post-2021 ones. The CI gate is red
+    until this lands.
+
+Nightly upkeep after that is the `nightly-ingest` job in `scheduled.yml`:
+`ingestion.fetch_recent` (arXiv API → hash sample → upsert → evict → size check),
+then `ingestion.pipeline` on CPU, then `graph.graph_sync --since-hours 36`.
+Run it once by hand (`workflow_dispatch`) after the reload to confirm.

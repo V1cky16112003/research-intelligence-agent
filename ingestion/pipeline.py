@@ -38,7 +38,7 @@ async def run_pipeline(
     from db.connection import get_connection, init_pool
     from db.queries import insert_chunks_batch
     from ingestion.connector import ArxivAbstractConnector
-    from ingestion.embed import chunk_text, embed_chunks
+    from ingestion.embed import chunk_text, document_text, embed_chunks
 
     await init_pool()
 
@@ -70,8 +70,6 @@ async def run_pipeline(
                 "paper_id": paper_ids_flat[i],
                 "section_title": chunk.section_title,
                 "chunk_index": chunk.chunk_index,
-                "content": chunk.content,
-                "context": chunk.context,
                 "token_count": chunk.token_count,
                 "embedding": emb,
             }
@@ -85,12 +83,12 @@ async def run_pipeline(
         return len(rows)
 
     async for doc in connector.fetch_documents(limit=limit):
-        chunks = chunk_text(doc.content, doc_id=doc.doc_id)
+        title = doc.metadata.get("title", "")
+        chunks = chunk_text(document_text(title, doc.content), doc_id=doc.doc_id)
         if not chunks:
             continue
 
         paper_id = doc.metadata["paper_id"]
-        title = doc.metadata.get("title", "")
         abstract = doc.content  # connector yields the abstract as doc.content
         buffer.append((paper_id, title, abstract, chunks))
         total_docs += 1

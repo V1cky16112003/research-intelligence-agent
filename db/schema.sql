@@ -11,22 +11,21 @@ CREATE TABLE IF NOT EXISTS papers (
     abstract     TEXT,
     published_at TIMESTAMPTZ,
     updated_at   TIMESTAMPTZ,
+    citation_count INTEGER,                      -- Semantic Scholar count (migration 004)
+    search_tsv   TSVECTOR GENERATED ALWAYS AS (
+                     to_tsvector('english', coalesce(title, '') || ' ' || coalesce(abstract, ''))
+                 ) STORED,                       -- BM25 over title + abstract
     created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
--- Chunks table (768-dim for nomic-embed-text-v2)
+-- Chunks table: one 256-dim Matryoshka halfvec per abstract (text lives in papers)
 CREATE TABLE IF NOT EXISTS chunks (
     id            BIGSERIAL PRIMARY KEY,
     paper_id      BIGINT NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
     section_title TEXT NOT NULL DEFAULT 'abstract',
     chunk_index   INT  NOT NULL DEFAULT 0,
-    content       TEXT NOT NULL,
-    context       TEXT,                          -- LLM-generated situating blurb (NULL = not contextualised)
-    content_tsv   TSVECTOR GENERATED ALWAYS AS (
-                      to_tsvector('english', coalesce(context, '') || ' ' || content)
-                  ) STORED,                      -- for BM25 full-text search
     token_count   INT,
-    embedding     vector(768),
+    embedding     halfvec(256),
     created_at    TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
@@ -47,13 +46,13 @@ CREATE TABLE IF NOT EXISTS query_audit_log (
     answer_relevancy    FLOAT
 );
 
--- HNSW index (pgvector 0.8.0)
-CREATE INDEX IF NOT EXISTS chunks_embedding_hnsw
-    ON chunks USING hnsw (embedding vector_cosine_ops)
-    WITH (m = 16, ef_construction = 64);
+-- No HNSW by default: at ~100k rows x 256 dims an exact scan is fast enough and
+-- strictly better recall. Build one only if measured over 100 ms (docs/storage.md):
+--   CREATE INDEX chunks_embedding_hnsw ON chunks USING hnsw (embedding halfvec_cosine_ops);
 
--- GIN index for BM25 full-text search
-CREATE INDEX IF NOT EXISTS chunks_content_tsv_gin ON chunks USING gin(content_tsv);
+-- GIN index for BM25 full-text search over title + abstract
+CREATE INDEX IF NOT EXISTS papers_search_tsv_gin ON papers USING gin(search_tsv);
+CREATE INDEX IF NOT EXISTS papers_citation_count_idx ON papers (citation_count DESC NULLS LAST);
 
 -- Supporting btree/GIN indexes
 CREATE INDEX IF NOT EXISTS papers_categories_gin ON papers USING GIN (categories);

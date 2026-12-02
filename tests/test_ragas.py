@@ -26,12 +26,12 @@ from eval.run_ragas import (
 
 
 def test_golden_set_loads():
-    """Golden set file exists and has 20 valid questions."""
+    """Golden set file exists and has 26 valid questions (20 classic + 6 post-2021 for corpus v2)."""
     path = Path("eval/golden_set.json")
     assert path.exists(), "eval/golden_set.json not found"
     with open(path) as f:
         data = json.load(f)
-    assert len(data) == 20
+    assert len(data) == 26
     for item in data:
         assert "question" in item
         assert "ground_truth" in item
@@ -160,8 +160,9 @@ def test_judge_model_defaults_to_a_groq_model_with_a_separate_quota_bucket():
     from agent.gateway import LLMGateway
 
     args = parse_args([])
-    assert args.judge_model == "openai/gpt-oss-20b"
-    assert args.judge_model != LLMGateway.GROQ_MODEL
+    assert args.judge_model == "openai/gpt-oss-120b"
+    # Never a model in the generation chain — it would grade its own answers.
+    assert args.judge_model not in (LLMGateway.GROQ_MODEL, LLMGateway.GROQ_FALLBACK_MODEL)
 
 
 @pytest.mark.asyncio

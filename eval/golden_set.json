@@ -3,140 +3,322 @@
     "id": "q001",
     "question": "How does a self-attention mechanism let a Transformer relate different positions in a sequence to each other?",
     "ground_truth": "Self-attention lets the Transformer relate different positions of a single sequence in order to compute a representation of the sequence, replacing the recurrent and convolutional layers used in prior sequence transduction models with an attention-only encoder-decoder architecture.",
-    "contexts": ["self-attention", "transformer", "relative position representations", "sequence transduction"],
+    "contexts": [
+      "self-attention",
+      "transformer",
+      "relative position representations",
+      "sequence transduction"
+    ],
     "category": "cs.LG"
   },
   {
     "id": "q002",
     "question": "How do deep contextualized word representations differ from traditional fixed word embeddings?",
     "ground_truth": "Deep contextualized word representations model both complex characteristics of word use (syntax and semantics) and how those uses vary across linguistic contexts, so the same word gets a different vector depending on its context, unlike traditional fixed embeddings which assign one vector per word regardless of context.",
-    "contexts": ["ELMo", "contextualized word representations", "word embeddings", "polysemy"],
+    "contexts": [
+      "ELMo",
+      "contextualized word representations",
+      "word embeddings",
+      "polysemy"
+    ],
     "category": "cs.CL"
   },
   {
     "id": "q003",
     "question": "Why are generative adversarial networks (GANs) considered hard to train, and what causes this instability?",
     "ground_truth": "GAN training instability is commonly attributed to an inherent imbalance between the generator and discriminator networks, where the discriminator can become too strong relative to the generator, destabilizing the adversarial training dynamic even though GANs can produce realistic samples from high-dimensional distributions.",
-    "contexts": ["GAN", "generative adversarial network", "discriminator", "generator", "training instability"],
+    "contexts": [
+      "GAN",
+      "generative adversarial network",
+      "discriminator",
+      "generator",
+      "training instability"
+    ],
     "category": "cs.LG"
   },
   {
     "id": "q004",
     "question": "How does an attention mechanism help a sequence-to-sequence decoder in neural machine translation?",
     "ground_truth": "In sequence-to-sequence neural machine translation, an attention mechanism lets the decoder capture relevant source-side contextual information at each time-step prediction, rather than relying on a single fixed-size encoded representation of the whole source sentence.",
-    "contexts": ["sequence-to-sequence", "attention", "neural machine translation", "decoder"],
+    "contexts": [
+      "sequence-to-sequence",
+      "attention",
+      "neural machine translation",
+      "decoder"
+    ],
     "category": "cs.CL"
   },
   {
     "id": "q005",
     "question": "How can reinforcement learning agents be trained using human preferences instead of a hand-specified reward function?",
     "ground_truth": "Instead of hand-specifying a reward function, an RL agent's goals can be defined in terms of non-expert human preferences between pairs of trajectory segments; a model is fit to these preference comparisons and used to provide the reward signal that trains the agent's policy.",
-    "contexts": ["reinforcement learning", "human preferences", "reward model", "trajectory comparison"],
+    "contexts": [
+      "reinforcement learning",
+      "human preferences",
+      "reward model",
+      "trajectory comparison"
+    ],
     "category": "cs.LG"
   },
   {
     "id": "q006",
     "question": "How can combining GloVe and word2vec embeddings in an ensemble improve word representation quality?",
     "ground_truth": "An ensemble approach can combine word embeddings produced separately by GloVe and word2vec together with structured knowledge, since each method captures somewhat different aspects of word meaning from co-occurrence statistics, and combining them yields higher-quality embeddings than either alone.",
-    "contexts": ["word2vec", "GloVe", "word embeddings", "ensemble"],
+    "contexts": [
+      "word2vec",
+      "GloVe",
+      "word embeddings",
+      "ensemble"
+    ],
     "category": "cs.CL"
   },
   {
     "id": "q007",
     "question": "What is the shattered gradients problem and how do residual connections address it?",
     "ground_truth": "Beyond simple vanishing/exploding gradients, deep networks without skip connections suffer from 'shattered gradients', where the gradients of very deep networks resemble white noise and become increasingly uncorrelated with depth; residual (skip) connections counteract this by giving gradients a more direct path back through the network.",
-    "contexts": ["shattered gradients", "vanishing gradient", "residual connection", "resnet"],
+    "contexts": [
+      "shattered gradients",
+      "vanishing gradient",
+      "residual connection",
+      "resnet"
+    ],
     "category": "cs.LG"
   },
   {
     "id": "q008",
     "question": "How does regularization based on weight decay and dropout help prevent overfitting in deep networks trained on small datasets?",
     "ground_truth": "Standard deep network training methods based on weight decay and dropout perform well with very large training sets, but tend to overfit when trained on small datasets, motivating alternative regularization approaches such as function-norm-based regularization.",
-    "contexts": ["dropout", "weight decay", "regularization", "overfitting"],
+    "contexts": [
+      "dropout",
+      "weight decay",
+      "regularization",
+      "overfitting"
+    ],
     "category": "cs.LG"
   },
   {
     "id": "q009",
     "question": "How do gating mechanisms in LSTMs and GRUs help recurrent networks learn long-term temporal dependencies?",
     "ground_truth": "LSTMs and GRUs use gating mechanisms that empirically improve the learning of medium- to long-term temporal dependencies in sequences, helping mitigate the vanishing gradient issue that limits how far back in time a plain recurrent network can effectively learn.",
-    "contexts": ["LSTM", "GRU", "gating mechanism", "long-term dependency", "recurrent neural network"],
+    "contexts": [
+      "LSTM",
+      "GRU",
+      "gating mechanism",
+      "long-term dependency",
+      "recurrent neural network"
+    ],
     "category": "cs.LG"
   },
   {
     "id": "q010",
     "question": "How does a variational autoencoder learn a latent representation of data for generative modeling?",
     "ground_truth": "A variational autoencoder is a deep generative model that is stochastically fit to samples from a data distribution using an information-theoretic variational bound on the true underlying distribution, learning a latent representation from which new samples can be generated.",
-    "contexts": ["variational autoencoder", "VAE", "latent representation", "generative model"],
+    "contexts": [
+      "variational autoencoder",
+      "VAE",
+      "latent representation",
+      "generative model"
+    ],
     "category": "cs.LG"
   },
   {
     "id": "q011",
     "question": "How does an encoder-decoder architecture combine a CNN and an RNN to generate image captions?",
     "ground_truth": "Neural image captioning systems typically use an encoder-decoder framework where a convolutional neural network (CNN) extracts visual features from the image and a recurrent neural network (RNN) decodes those features into a natural-language caption, grounding language generation in the visual content.",
-    "contexts": ["image captioning", "CNN", "RNN", "encoder-decoder", "visual language grounding"],
+    "contexts": [
+      "image captioning",
+      "CNN",
+      "RNN",
+      "encoder-decoder",
+      "visual language grounding"
+    ],
     "category": "cs.CV"
   },
   {
     "id": "q012",
     "question": "What does it mean for a student model to be trained 'born-again' from a teacher of the same or comparable capacity?",
     "ground_truth": "In knowledge distillation, a student model is trained to reproduce the outputs of a teacher model; 'Born-Again Networks' show that even when the student has the same architecture and capacity as the teacher, distilling knowledge from teacher to student can still improve the student beyond the teacher's own performance.",
-    "contexts": ["knowledge distillation", "teacher student", "born-again networks", "model compression"],
+    "contexts": [
+      "knowledge distillation",
+      "teacher student",
+      "born-again networks",
+      "model compression"
+    ],
     "category": "cs.LG"
   },
   {
     "id": "q013",
     "question": "Why do transformers need positional information added to token representations, and how can relative position be represented?",
     "ground_truth": "Because a Transformer's attention mechanism does not explicitly model relative or absolute position the way recurrent or convolutional networks implicitly do, position information must be added to token representations; one approach represents relative positions between sequence elements directly within the self-attention mechanism itself.",
-    "contexts": ["positional encoding", "relative position representations", "transformer", "self-attention"],
+    "contexts": [
+      "positional encoding",
+      "relative position representations",
+      "transformer",
+      "self-attention"
+    ],
     "category": "cs.LG"
   },
   {
     "id": "q014",
     "question": "How does neural style transfer use a CNN to separate and recombine the content and style of two images?",
     "ground_truth": "Neural style transfer uses convolutional neural networks to separate the content representation of one image from the style representation of another, then recombines them to render the content image in the artistic style of the style image.",
-    "contexts": ["neural style transfer", "CNN", "content and style", "image generation"],
+    "contexts": [
+      "neural style transfer",
+      "CNN",
+      "content and style",
+      "image generation"
+    ],
     "category": "cs.CV"
   },
   {
     "id": "q015",
     "question": "How did the Transformer architecture replace recurrence and convolutions with an attention-only design?",
     "ground_truth": "The Transformer is a model architecture that relies entirely on an attention mechanism to draw global dependencies between input and output, dispensing with the recurrent and convolutional encoder-decoder configurations that dominated prior sequence transduction models.",
-    "contexts": ["transformer", "attention is all you need", "encoder-decoder", "sequence transduction"],
+    "contexts": [
+      "transformer",
+      "attention is all you need",
+      "encoder-decoder",
+      "sequence transduction"
+    ],
     "category": "cs.CL"
   },
   {
     "id": "q016",
     "question": "Why is perplexity an incomplete metric for evaluating language models, and what do scaling-based evaluations add?",
     "ground_truth": "Perplexity quantifies how well a language model predicts held-out text, but it does not provide qualitative information about specific successes or failures of a model; evaluating how a model's performance scales with data or model size offers a complementary view beyond a single perplexity number.",
-    "contexts": ["language model evaluation", "perplexity", "scaling properties", "benchmark"],
+    "contexts": [
+      "language model evaluation",
+      "perplexity",
+      "scaling properties",
+      "benchmark"
+    ],
     "category": "cs.CL"
   },
   {
     "id": "q017",
     "question": "Why are policy gradient methods appealing for reinforcement learning with neural network function approximators?",
     "ground_truth": "Policy gradient methods directly optimize the cumulative reward and can be straightforwardly combined with nonlinear function approximators such as neural networks, though they face challenges around requiring large numbers of samples and high variance in the gradient estimates.",
-    "contexts": ["policy gradient", "reinforcement learning", "generalized advantage estimation", "continuous control"],
+    "contexts": [
+      "policy gradient",
+      "reinforcement learning",
+      "generalized advantage estimation",
+      "continuous control"
+    ],
     "category": "cs.LG"
   },
   {
     "id": "q018",
     "question": "What problem does Group Normalization address that Batch Normalization has at small batch sizes?",
     "ground_truth": "Batch Normalization normalizes activations along the batch dimension, but its error increases rapidly as batch size shrinks because batch statistics become inaccurate with fewer samples; Group Normalization instead normalizes within groups of channels, independent of batch size.",
-    "contexts": ["batch normalization", "group normalization", "small batch size", "training stability"],
+    "contexts": [
+      "batch normalization",
+      "group normalization",
+      "small batch size",
+      "training stability"
+    ],
     "category": "cs.LG"
   },
   {
     "id": "q019",
     "question": "How do convolutional neural networks use image texture and structure as discriminative features for classification?",
     "ground_truth": "Convolutional neural networks rely on image texture and structure to serve as discriminative features when classifying image content, and image enhancement techniques can be applied as a preprocessing step to improve those features and the network's overall classification performance.",
-    "contexts": ["CNN", "image classification", "discriminative features", "image enhancement"],
+    "contexts": [
+      "CNN",
+      "image classification",
+      "discriminative features",
+      "image enhancement"
+    ],
     "category": "cs.CV"
   },
   {
     "id": "q020",
     "question": "How does Universal Language Model Fine-tuning (ULMFiT) adapt inductive transfer learning to NLP tasks?",
     "ground_truth": "ULMFiT applies inductive transfer learning to NLP by pretraining a general-purpose language model and then fine-tuning it for a target task, avoiding the task-specific architecture modifications and training-from-scratch that earlier NLP approaches required, similar to how transfer learning had already impacted computer vision.",
-    "contexts": ["ULMFiT", "fine-tuning", "transfer learning", "language model"],
+    "contexts": [
+      "ULMFiT",
+      "fine-tuning",
+      "transfer learning",
+      "language model"
+    ],
     "category": "cs.CL"
+  },
+  {
+    "id": "q021",
+    "category": "cs.LG",
+    "question": "How does reinforcement learning from human feedback (RLHF) shape a language model's outputs to match human preferences during fine-tuning?",
+    "ground_truth": "RLHF fine-tunes a language model by training a reward model on human preference comparisons, then optimising the language model against that reward with a policy-gradient method (typically PPO) while regularising toward the supervised-fine-tuned reference policy to keep outputs fluent and on-distribution.",
+    "contexts": [
+      "reinforcement learning from human feedback",
+      "RLHF",
+      "reward model",
+      "PPO",
+      "human preferences",
+      "language model alignment"
+    ]
+  },
+  {
+    "id": "q022",
+    "category": "cs.CL",
+    "question": "What is in-context learning in large language models, and how does it let a model perform a new task from a few demonstrations without weight updates?",
+    "ground_truth": "In-context learning is the ability of a sufficiently large transformer to perform a task conditioned on a prompt containing a few examples, without any gradient updates to the weights; the model infers the task pattern from the demonstration sequence and generalises to the held-out example via the forward pass.",
+    "contexts": [
+      "in-context learning",
+      "few-shot prompting",
+      "large language models",
+      "transformer inference",
+      "prompt conditioning"
+    ]
+  },
+  {
+    "id": "q023",
+    "category": "cs.CL",
+    "question": "How does instruction tuning differ from supervised pre-training in adapting a language model to follow natural-language instructions?",
+    "ground_truth": "Instruction tuning fine-tunes a model on a mixture of tasks phrased as natural-language instructions paired with target responses, teaching it to follow arbitrary instructions and generalise to held-out tasks; supervised pre-training instead optimises a single next-token objective over raw text and produces no instruction-following capability by itself.",
+    "contexts": [
+      "instruction tuning",
+      "FLAN",
+      "supervised fine-tuning",
+      "instruction following",
+      "task generalisation"
+    ]
+  },
+  {
+    "id": "q024",
+    "category": "cs.LG",
+    "question": "How does a Mixture-of-Experts (MoE) layer route inputs among experts, and where does its training efficiency come from?",
+    "ground_truth": "A Mixture-of-Experts layer passes each token through a learned router that selects a small subset of expert sub-networks to compute, conditioned on the token, while keeping the others dormant. Conditional computation gives MoEs far greater total capacity than a dense model for the same training FLOPs, because only the chosen experts are activated per token, though with memory overhead from holding all experts resident.",
+    "contexts": [
+      "mixture of experts",
+      "MoE",
+      "conditional computation",
+      "routing",
+      "sparse models"
+    ]
+  },
+  {
+    "id": "q025",
+    "category": "cs.CL",
+    "question": "How does retrieval-augmented generation (RAG) reduce hallucination compared to using a frozen language model alone?",
+    "ground_truth": "Retrieval-augmented generation grounds the language model's answer in documents retrieved for the query at inference time, so the model conditions on fetched passages rather than recalling facts from its parameters. This reduces hallucination because the answer is traceable to retrieved evidence and the model is asked to synthesise from it rather than generate from memory.",
+    "contexts": [
+      "retrieval-augmented generation",
+      "RAG",
+      "hallucination",
+      "retrieval",
+      "grounding"
+    ]
+  },
+  {
+    "id": "q026",
+    "category": "cs.CL",
+    "question": "What is chain-of-thought prompting, and why does decomposing reasoning into intermediate steps improve a language model's accuracy on multi-step problems?",
+    "ground_truth": "Chain-of-thought prompting asks the model to emit intermediate reasoning steps before the final answer, either via few-shot examples that include rationales or zero-shot by appending a reasoning instruction. Decomposing a multi-step problem lets the model allocate more compute to intermediate tokens, spreads errors across smaller local judgements, and mirrors the structure of tasks where the answer is a function of several intermediate quantities rather than a single lookup.",
+    "contexts": [
+      "chain of thought",
+      "reasoning",
+      "prompting",
+      "intermediate steps",
+      "multi-step problems"
+    ]
   }
 ]
