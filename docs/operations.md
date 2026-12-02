@@ -105,7 +105,14 @@ window. Every command needs `DATABASE_URL` and `PYTHONPATH=.`.
 1. **Snapshot.** `kaggle datasets download -d Cornell-University/arxiv --unzip`
    into `~/datasets/arxiv-<yyyy-mm>/` (≈5.5 GB, refreshed weekly).
 2. **Citations.** `python -m ingestion.fetch_citations --file <snapshot> --out data/citations.csv`
-   (2016–2024; resumable; ~11 min with `S2_API_KEY`, ~5.5 h keyless).
+   (2016–2024, ~319k papers; resumable). Uses OpenAlex. Get a free key
+   (openalex.org → Settings → API key) and export it as `OPENALEX_API_KEY`: keyless
+   access shares a $0.10/day budget per IP (~50k papers/day, and it runs out), a key
+   gets $1/day, enough for the whole run in well under an hour. OpenAlex returns the
+   *journal* DOI for published papers, so the arXiv ID is matched through
+   `locations` as well; a run from before 2026-12-02 stores 0 for most published
+   papers (~60% zeros). Repair with `--redo-zeros` (re-fetches only zero rows,
+   keeps `citations.bak.csv`). A healthy file has ~5% zeros.
 3. **Backup, then reset.** Trigger `backup.yml` manually. Then
    `python -m ingestion.reset_corpus` (dry-run) and `--apply`: drops the HNSW
    index and TRUNCATEs `chunks` and `papers`. Do not use `rebalance.py --apply`.

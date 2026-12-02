@@ -68,6 +68,38 @@ def fetch_window(hours: int) -> list[dict]:
     return papers
 
 
+CHECKPOINT_DAYS = 7
+LOG_DAYS = 90
+# A LangGraph thread is deleted whole once its newest checkpoint is older than the
+# window, so a live conversation is never cut in half. Blob/write rows carry no
+# timestamp; they go with their thread.
+_PRUNE_SQL = (
+    ("checkpoint_writes", "DELETE FROM checkpoint_writes WHERE thread_id IN (SELECT thread_id FROM stale_threads)"),
+    ("checkpoint_blobs", "DELETE FROM checkpoint_blobs WHERE thread_id IN (SELECT thread_id FROM stale_threads)"),
+    ("checkpoints", "DELETE FROM checkpoints WHERE thread_id IN (SELECT thread_id FROM stale_threads)"),
+)
+_STALE = ("CREATE TEMP TABLE stale_threads ON COMMIT DROP AS SELECT thread_id FROM checkpoints "
+          "GROUP BY thread_id HAVING max((checkpoint->>'ts')::timestamptz) < now() - make_interval(days => %s)")
+
+
+async def prune_ops_tables(get_connection) -> None:
+    """Keep the unbounded tables bounded (docs: Storage plan). Missing tables are skipped."""
+    async with get_connection() as conn:
+        async with conn.cursor() as cur:
+            try:
+                await cur.execute(_STALE, (CHECKPOINT_DAYS,))
+                for name, sql in _PRUNE_SQL:
+                    await cur.execute(sql)
+                    logger.info("pruned %d rows from %s", cur.rowcount, name)
+            except Exception as e:  # no checkpointer tables yet (e.g. in-memory deployments)
+                logger.warning("checkpoint prune skipped: %s", e)
+                await conn.rollback()
+            for table in ("llm_call_log", "query_audit_log"):
+                await cur.execute(f"DELETE FROM {table} WHERE ts < now() - make_interval(days => %s)", (LOG_DAYS,))
+                logger.info("pruned %d rows from %s", cur.rowcount, table)
+        await conn.commit()
+
+
 async def run(hours: int, threshold: int, budget: int | None, max_mb: float) -> None:
     from db.connection import get_connection, init_pool
     from db.queries import insert_paper
@@ -107,11 +139,18 @@ async def run(hours: int, threshold: int, budget: int | None, max_mb: float) -> 
                     await cur.execute("VACUUM ANALYZE papers")
         logger.info("Evicted %d papers beyond budget %d", evicted, budget)
 
+    await prune_ops_tables(get_connection)
+
     async with get_connection() as conn:
         async with conn.cursor() as cur:
             await cur.execute("SELECT pg_database_size(current_database()), (SELECT count(*) FROM papers)")
             size, total = await cur.fetchone()
+            await cur.execute(
+                "SELECT relname, pg_total_relation_size(oid)/1048576.0 FROM pg_class "
+                "WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' ORDER BY 2 DESC LIMIT 3")
+            top = ", ".join(f"{n}={m:.1f}" for n, m in await cur.fetchall())
     mb = size / 1024 / 1024
+    print(f"largest tables (MB): {top}")
     print(f"papers={total:,} fetched={len(papers)} kept={len(kept)} evicted={evicted} db={mb:.1f} MB")
     if mb > max_mb:
         print(f"::error::database is {mb:.1f} MB, over the {max_mb:.0f} MB ceiling", file=sys.stderr)
