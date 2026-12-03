@@ -19,7 +19,7 @@ async def test_planner_creates_plan():
         "tokens_out": 30,
     })
     set_gateway(mock_gw)
-    state = {"user_query": "Tell me about transformers", "session_id": "s1",
+    state = {"user_query": "Who are the co-authors of Yoshua Bengio?", "session_id": "s1",
              "tokens_in": 0, "tokens_out": 0}
     result = await planner_node(state)
     assert len(result["plan"]) == 1
@@ -39,7 +39,7 @@ async def test_planner_handles_bad_json():
         "tokens_out": 5,
     })
     set_gateway(mock_gw)
-    state = {"user_query": "test query", "session_id": "s1",
+    state = {"user_query": "how many papers are there", "session_id": "s1",
              "tokens_in": 0, "tokens_out": 0}
     result = await planner_node(state)
     # Falls back to default RAG plan
@@ -784,3 +784,54 @@ async def test_executor_new_plan_drops_previous_turn_context():
     assert result["sql_results"] == []
     assert result["retrieved_chunks"] == []
     assert result["aux_results"] == [{"tool": "graph_query", "summary": {}, "results": [{"coauthor": "X"}]}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", [
+    "How does multi-head attention work?",
+    "Explain contrastive learning for image representations",
+])
+async def test_planner_skips_llm_for_plain_search(query):
+    from agent.nodes import planner_node
+    from agent.registry import set_gateway
+    mock_gw = MagicMock()
+    mock_gw.chat = AsyncMock()
+    set_gateway(mock_gw)
+    result = await planner_node({"user_query": query, "session_id": "s1", "tokens_in": 0, "tokens_out": 0})
+    assert result["plan"] == [{"step": "search papers", "tool": "rag_retrieval", "args": {"query": query}}]
+    assert result["llm_calls"] == []
+    mock_gw.chat.assert_not_awaited()
+
+
+@pytest.mark.parametrize("query", [
+    "How many papers are in the corpus?",
+    "Who has Yoshua Bengio worked with?",
+    "Find the paper titled Attention Is All You Need",
+    "What does 1706.03762 propose?",
+    "latest work on diffusion models",
+])
+def test_planner_keeps_llm_for_tool_hints(query):
+    from agent.nodes import _is_plain_search
+    assert _is_plain_search({"user_query": query}) is False
+
+
+def test_planner_keeps_llm_for_followups():
+    from agent.nodes import _is_plain_search
+    assert _is_plain_search({"user_query": "explain it simply", "previous_user_query": "what is attention?"}) is False
+
+
+@pytest.mark.asyncio
+async def test_executor_retry_puts_new_chunks_where_the_reporter_sees_them():
+    """Chunks past MAX_CONTEXT_CHUNKS are never rendered, so a retry that only appended
+    new ones beyond the cap changed nothing visible. New chunks must lead."""
+    from agent.nodes import MAX_CONTEXT_CHUNKS, executor_node
+    existing = [{"id": i, "content": f"old {i}"} for i in range(MAX_CONTEXT_CHUNKS)]
+    rag_result = json.dumps({"tool": "rag_retrieval", "results": [{"id": 99, "content": "new"}]})
+    with patch("agent.tools.rag_retrieval_tool", AsyncMock(return_value=rag_result)):
+        result = await executor_node({
+            "user_query": "t", "plan": [], "current_step": 0, "tools_called": [],
+            "retrieved_chunks": existing, "sql_results": [], "refined_query": "more specific",
+        })
+    assert result["retrieved_chunks"][0]["id"] == 99
+    assert len(result["retrieved_chunks"]) == MAX_CONTEXT_CHUNKS
+    assert result["_evidence_unchanged"] is False

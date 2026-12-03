@@ -16,13 +16,14 @@ logger = logging.getLogger(__name__)
 
 async def rag_retrieval_tool(query: str, categories: str | None = None) -> str:
     """
-    Retrieve relevant paper chunks using hybrid search (dense vector + BM25) and LLM reranking.
+    Retrieve relevant paper chunks using hybrid search (dense vector + BM25 fused by RRF).
 
     Pipeline:
       1. Embed query with nomic-embed (search_query: prefix)
       2. Run hybrid RRF search: HNSW cosine + tsvector BM25 (falls back to pure vector if
          papers.search_tsv not present, i.e. migration 004 not yet applied)
-      3. Rerank top-16 candidates with LLM gateway → return top 8
+      3. Return the top MAX_CONTEXT_CHUNKS (8) by RRF rank — no LLM rerank: it cost a
+         serial call and ~1.1k tokens per question for an unproven ordering gain
 
     Args:
         query: The search query
@@ -31,8 +32,7 @@ async def rag_retrieval_tool(query: str, categories: str | None = None) -> str:
     Returns:
         JSON string with list of retrieved chunks and their metadata.
     """
-    from agent.registry import get_gateway
-    from agent.reranker import rerank
+    from agent.nodes import MAX_CONTEXT_CHUNKS
     from db.connection import get_connection
     from db.queries import search_similar_chunks_hybrid
     from ingestion.embed import embed_query
@@ -42,16 +42,13 @@ async def rag_retrieval_tool(query: str, categories: str | None = None) -> str:
     try:
         query_embedding = embed_query(query)
         async with get_connection() as conn:
-            candidates = await search_similar_chunks_hybrid(
+            results = await search_similar_chunks_hybrid(
                 conn,
                 query_embedding=query_embedding,
                 query_text=query,
-                k=16,           # fetch 16 for reranker to choose from
+                k=MAX_CONTEXT_CHUNKS,
                 categories=category_list,
             )
-
-        gateway = get_gateway()
-        results = await rerank(gateway, query=query, candidates=candidates, top_k=8)
 
         return json.dumps({
             "tool": "rag_retrieval",

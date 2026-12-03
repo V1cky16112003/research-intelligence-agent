@@ -4,25 +4,15 @@ Tests for hybrid retrieval components:
     always empty now that Stage 2b LLM blurb generation has been removed, but
     embed_chunks must still handle a populated context field for forward
     compatibility with the chunks.context column)
-  - agent/reranker.py
   - db/queries.py (search_similar_chunks_hybrid SQL structure)
 """
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, MagicMock, patch
-
-import pytest
+from unittest.mock import MagicMock, patch
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-def _make_gateway(response_content: str) -> MagicMock:
-    """Return a mock LLMGateway whose chat() returns a given content string."""
-    gw = MagicMock()
-    gw.chat = AsyncMock(return_value={"content": response_content, "cached": False})
-    return gw
-
 
 def _make_chunk(content: str, context: str = "") -> "Chunk":  # noqa: F821
     from ingestion.embed import Chunk
@@ -80,69 +70,6 @@ def test_embed_chunks_no_context_uses_plain_text():
 
     texts_arg = mock_model.encode.call_args[0][0]
     assert texts_arg[0] == "search_document: Plain content here."
-
-
-# ---------------------------------------------------------------------------
-# 3. rerank — parse valid JSON + fallback on bad JSON
-# ---------------------------------------------------------------------------
-
-@pytest.mark.asyncio
-async def test_reranker_reorders_by_llm_indices():
-    """rerank must reorder candidates according to the LLM's 1-based index array."""
-    from agent.reranker import rerank
-
-    candidates = [
-        {"content": "chunk A", "id": 1},
-        {"content": "chunk B", "id": 2},
-        {"content": "chunk C", "id": 3},
-    ]
-    gateway = _make_gateway("[2, 3, 1]")
-
-    result = await rerank(gateway, query="test query", candidates=candidates, top_k=3)
-
-    assert [r["id"] for r in result] == [2, 3, 1]
-
-
-@pytest.mark.asyncio
-async def test_reranker_returns_top_k():
-    """rerank must truncate to top_k even when more candidates are returned."""
-    from agent.reranker import rerank
-
-    candidates = [{"content": f"chunk {i}", "id": i} for i in range(5)]
-    gateway = _make_gateway("[3, 1, 5, 2, 4]")
-
-    result = await rerank(gateway, query="test", candidates=candidates, top_k=3)
-
-    assert len(result) == 3
-    assert result[0]["id"] == 2  # index 3 → 0-based 2
-
-
-@pytest.mark.asyncio
-async def test_reranker_fallback_on_bad_json():
-    """rerank must return original order (up to top_k) when JSON parsing fails."""
-    from agent.reranker import rerank
-
-    candidates = [{"content": f"chunk {i}", "id": i} for i in range(4)]
-    gateway = _make_gateway("sorry I cannot rank these passages")
-
-    result = await rerank(gateway, query="test", candidates=candidates, top_k=4)
-
-    # Original order preserved
-    assert [r["id"] for r in result] == [0, 1, 2, 3]
-
-
-@pytest.mark.asyncio
-async def test_reranker_fallback_on_gateway_error():
-    """rerank must return original order when gateway itself raises."""
-    from agent.reranker import rerank
-
-    candidates = [{"content": "chunk A", "id": 0}, {"content": "chunk B", "id": 1}]
-    gateway = MagicMock()
-    gateway.chat = AsyncMock(side_effect=RuntimeError("network error"))
-
-    result = await rerank(gateway, query="test", candidates=candidates, top_k=2)
-
-    assert [r["id"] for r in result] == [0, 1]
 
 
 # ---------------------------------------------------------------------------
