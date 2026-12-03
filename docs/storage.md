@@ -189,9 +189,27 @@ papers fit. `db/migrations/004_corpus_v2.sql` does three things:
 | **total** | **7.9 KB** | **~3.5 KB** | **~2.8 KB** |
 
 Budget: stay at or under 400 MB so VACUUM, index builds and the nightly job have
-room. That is roughly 110k papers with HNSW, 140k without; the loader quota is
-10k per year for 2016 onward (~100k). The nightly job (`ingestion.fetch_recent`)
+room. That is roughly 110k papers with HNSW, 140k without by the estimate above, which the
+measurement below corrects to about 85k; the loader quota is 7.5k per year (~82k). The nightly job (`ingestion.fetch_recent`)
 evicts beyond `CORPUS_PAPER_BUDGET` and fails the workflow above 400 MB.
 
-**Measured after the reload:** _fill in `pg_database_size`, per-table sizes, and
-the vector-leg EXPLAIN timing here (Step D7/E1)._
+**Measured after the reload (2026-12-03):** the estimate above was wrong. `papers` is
+the cost, not the vectors: the stored `search_tsv` column lives in TOAST (about 158 MB
+of the table) and its GIN index adds 53 MB, so a paper costs about 3.5 KB in `papers`
+plus 0.7 KB in `chunks`, roughly 4.3 KB, not 2.8 KB. At 10k per year the 109,016 papers
+loaded to 407.9 MB before any vector, which would have reached about 485 MB. The load
+was redone at 7,500 per year.
+
+| Object | Size |
+| --- | --- |
+| Database total | **372.3 MB** (82,655 papers, 82,655 chunks, no HNSW) |
+| `papers` (heap + TOAST + indexes) | 295.4 MB |
+| `chunks` | 54.7 MB (733 bytes per row) |
+| LangGraph checkpoints | 11 MB at reload; the nightly job now prunes threads older than 7 days |
+| Vector leg, exact scan, `LIMIT 24` | median 47 ms warm (267 ms on the first, cold call) |
+
+The vector leg is under the 100 ms line, so HNSW stays unbuilt. Headroom to the 400 MB
+ceiling is 27.7 MB, to the 512 MB cap 139.7 MB. That is room for roughly 6,000 more
+papers, so keep `CORPUS_PAPER_BUDGET` at 85,000 and do not raise the per-year quota
+without dropping the stored `search_tsv` column (an expression GIN index would cut
+about 1.4 KB per paper, at the cost of changing the search SQL).
