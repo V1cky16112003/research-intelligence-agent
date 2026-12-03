@@ -53,9 +53,10 @@ async def test_sync_papers_to_graph_merges_nodes_and_relationships():
     count = await sync_papers_to_graph(mock_driver, papers)
 
     assert count == 1
-    # One Cypher call per paper (batched MERGE of paper+authors+categories in one query)
-    assert mock_session.run.call_count == 1
-    cypher, params = mock_session.run.call_args[0][0], mock_session.run.call_args[0][1]
+    calls = mock_session.run.call_args_list
+    # Constraints first (they create the lookup indexes MERGE needs), then one Cypher call per paper
+    assert [("CONSTRAINT" in c.args[0]) for c in calls] == [True, True, True, False]
+    cypher, params = calls[-1].args[0], calls[-1].args[1]
     assert "MERGE" in cypher
     assert params["arxiv_id"] == "1234.5678"
     assert params["authors"] == ["Ashish Vaswani", "Noam Shazeer"]
@@ -80,7 +81,7 @@ async def test_sync_papers_to_graph_skips_papers_with_no_authors_or_categories()
     count = await sync_papers_to_graph(mock_driver, papers)
 
     assert count == 1
-    mock_session.run.assert_called_once()
+    assert sum(1 for c in mock_session.run.call_args_list if len(c.args) == 2) == 1  # one paper call
 
 
 @pytest.mark.asyncio
