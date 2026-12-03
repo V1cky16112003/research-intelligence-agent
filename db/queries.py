@@ -27,9 +27,7 @@ async def _rows_to_dicts(cursor: psycopg.AsyncCursor) -> list[dict[str, Any]]:
     return [dict(zip(col_names, row)) for row in rows]
 
 
-async def insert_paper(conn: psycopg.AsyncConnection, paper: dict[str, Any]) -> int:
-    """Upsert a paper record. Returns the paper id."""
-    sql = """
+_UPSERT_PAPER_SQL = """
         INSERT INTO papers (arxiv_id, title, authors, categories, abstract, published_at, updated_at, citation_count)
         VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         ON CONFLICT (arxiv_id) DO UPDATE SET
@@ -39,22 +37,29 @@ async def insert_paper(conn: psycopg.AsyncConnection, paper: dict[str, Any]) -> 
             abstract       = EXCLUDED.abstract,
             updated_at     = EXCLUDED.updated_at,
             citation_count = COALESCE(EXCLUDED.citation_count, papers.citation_count)
-        RETURNING id
+"""
+
+
+def _paper_params(paper: dict[str, Any]) -> tuple:
+    return (paper["arxiv_id"], paper["title"], paper["authors"], paper["categories"],
+            paper.get("abstract"), paper.get("published_at"), paper.get("updated_at"),
+            paper.get("citation_count"))
+
+
+async def insert_papers_batch(conn: psycopg.AsyncConnection, papers: list[dict[str, Any]]) -> None:
+    """Upsert many papers in one round trip (executemany pipelines). Caller commits.
+
+    The bulk loader's per-row insert cost one Neon round trip each (~8 papers/s).
     """
     async with conn.cursor() as cur:
-        await cur.execute(
-            sql,
-            (
-                paper["arxiv_id"],
-                paper["title"],
-                paper["authors"],
-                paper["categories"],
-                paper.get("abstract"),
-                paper.get("published_at"),
-                paper.get("updated_at"),
-                paper.get("citation_count"),
-            ),
-        )
+        await cur.executemany(_UPSERT_PAPER_SQL, [_paper_params(p) for p in papers])
+
+
+async def insert_paper(conn: psycopg.AsyncConnection, paper: dict[str, Any]) -> int:
+    """Upsert a paper record. Returns the paper id."""
+    sql = _UPSERT_PAPER_SQL + "        RETURNING id"
+    async with conn.cursor() as cur:
+        await cur.execute(sql, _paper_params(paper))
         row = await cur.fetchone()
         return row[0]
 

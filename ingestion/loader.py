@@ -172,6 +172,29 @@ def build_selector(args: argparse.Namespace, file_path: Path, filter_categories:
     return keep
 
 
+async def flush(get_connection, batch: list[dict]) -> int:
+    """Insert a batch in one round trip; on failure fall back per row so one bad record can't sink it."""
+    from db.queries import insert_paper, insert_papers_batch
+    try:
+        async with get_connection() as conn:
+            await insert_papers_batch(conn, batch)
+            await conn.commit()
+        return len(batch)
+    except Exception as e:
+        logger.warning("Batch insert failed (%s); retrying row by row", e)
+    n = 0
+    async with get_connection() as conn:
+        for p in batch:
+            try:
+                await insert_paper(conn, p)
+                n += 1
+            except Exception as e:
+                logger.warning("Failed to insert paper %s: %s", p.get("arxiv_id"), e)
+                await conn.rollback()
+        await conn.commit()
+    return n
+
+
 async def main() -> None:
     args = parse_args()
 
@@ -182,8 +205,6 @@ async def main() -> None:
         sys.exit(1)
 
     from db.connection import get_connection, init_pool
-    from db.queries import insert_paper
-
     await init_pool(database_url=db_url)
 
     filter_categories = set(args.categories.split(",")) if args.categories else None
@@ -206,28 +227,12 @@ async def main() -> None:
         batch.append(paper)
 
         if len(batch) >= args.batch_size:
-            async with get_connection() as conn:
-                for p in batch:
-                    try:
-                        await insert_paper(conn, p)
-                        total += 1
-                    except Exception as e:
-                        logger.warning("Failed to insert paper %s: %s", p.get("arxiv_id"), e)
-                await conn.commit()
+            total += await flush(get_connection, batch)
             batch = []
-            if total % 1000 == 0:
-                print(f"Loaded {total} papers...")
+            print(f"Loaded {total} papers...", flush=True)
 
-    # Insert remaining batch
     if batch:
-        async with get_connection() as conn:
-            for p in batch:
-                try:
-                    await insert_paper(conn, p)
-                    total += 1
-                except Exception as e:
-                    logger.warning("Failed to insert paper %s: %s", p.get("arxiv_id"), e)
-            await conn.commit()
+        total += await flush(get_connection, batch)
 
     print(f"Done. Loaded {total} papers from {file_path.name}")
 
