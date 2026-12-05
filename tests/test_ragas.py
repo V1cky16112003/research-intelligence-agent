@@ -25,17 +25,86 @@ from eval.run_ragas import (
 )
 
 
-def test_golden_set_loads():
-    """Golden set file exists and has 26 valid questions (20 classic + 6 post-2021 for corpus v2)."""
-    path = Path("eval/golden_set.json")
-    assert path.exists(), "eval/golden_set.json not found"
-    with open(path) as f:
-        data = json.load(f)
-    assert len(data) == 26
-    for item in data:
-        assert "question" in item
-        assert "ground_truth" in item
-        assert "id" in item
+def _golden():
+    with open(Path("eval/golden_set.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def test_golden_set_is_20_items_half_single_half_multi_turn():
+    data = _golden()
+    assert len(data) == 20
+    assert len({g["id"] for g in data}) == 20
+    assert sum(g["type"] == "single" for g in data) == 10
+    assert sum(g["type"] == "multi" for g in data) == 10
+    for g in data:
+        for key in ("turns", "standalone_question", "ground_truth", "reference", "reference_topics"):
+            assert key in g, (g["id"], key)
+        assert len(g["turns"]) == (1 if g["type"] == "single" else 2), g["id"]
+
+
+def test_golden_set_prefixes_stay_balanced_for_limit_6_and_12():
+    """--limit takes a prefix, so CI (6) and the free-tier run (12) must each mix both kinds."""
+    data = _golden()
+    for n in (6, 12):
+        kinds = [g["type"] for g in data[:n]]
+        assert kinds.count("single") == kinds.count("multi") == n // 2
+
+
+def test_golden_set_reference_tools_exist_and_follow_ups_expect_no_new_tool():
+    from agent.tools import TOOL_DISPATCH
+
+    for g in _golden():
+        for turn in g["turns"]:
+            for call in turn["reference_tool_calls"]:
+                assert call["name"] in TOOL_DISPATCH, (g["id"], call)
+    # the pure follow-up kinds are the planner's empty-plan path
+    assert all(g["turns"][-1]["reference_tool_calls"] == [] for g in _golden() if g["kind"] in ("followup", "graph_followup", "sql_followup"))
+
+
+def test_stable_tool_calls_normalises_what_the_executor_runs():
+    from eval.run_ragas import stable_tool_calls
+
+    plan = [
+        {"tool": "rag_retrieval", "args": {"query": "free text never matches"}},
+        {"tool": "sql_analytics", "args": {"query_type": "total_papers", "year": 2020}},
+        {"tool": "made_up_tool", "args": {"x": 1}},
+    ]
+    assert stable_tool_calls(plan) == [
+        {"name": "rag_retrieval", "args": {}},
+        {"name": "sql_analytics", "args": {"query_type": "corpus_stats"}},  # alias resolved, year dropped
+        {"name": "rag_retrieval", "args": {}},  # unknown tool runs as rag_retrieval
+    ]
+    assert stable_tool_calls([]) == []
+
+
+def test_contexts_from_update_renders_chunks_sql_and_graph_rows():
+    from eval.run_ragas import EVAL_CONTEXTS, contexts_from_update
+
+    update = {
+        "retrieved_chunks": [{"title": f"P{i}", "content": f"abstract {i}"} for i in range(9)],
+        "sql_results": [{"year": 2020, "paper_count": 7497}],
+        "sql_summary": {"total_papers": 1},
+        "aux_results": [{"tool": "graph_query", "summary": {}, "results": [{"coauthor": "X"}]}],
+    }
+    out = contexts_from_update(update)
+    assert len(out) == EVAL_CONTEXTS + 2
+    assert out[0].startswith("P0: abstract 0")
+    assert out[EVAL_CONTEXTS].startswith("SQL:") and out[-1].startswith("graph_query:")
+    assert contexts_from_update({"retrieved_chunks": [], "sql_results": [], "aux_results": []}) == []
+
+
+def test_cache_key_changes_when_the_turns_change():
+    from eval.run_ragas import _cache_key
+
+    a = {"id": "g01", "turns": [{"user": "q"}]}
+    assert _cache_key(a) == _cache_key(dict(a))
+    assert _cache_key(a) != _cache_key({"id": "g01", "turns": [{"user": "other"}]})
+
+
+def test_default_limit_is_12_and_is_the_free_tier_ceiling():
+    from eval.run_ragas import MAX_JUDGE_QUESTIONS
+
+    assert parse_args([]).limit == 12 == MAX_JUDGE_QUESTIONS
 
 
 def test_check_thresholds_all_pass():

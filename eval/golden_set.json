@@ -1,324 +1,193 @@
 [
   {
-    "id": "q001",
-    "question": "How does a self-attention mechanism let a Transformer relate different positions in a sequence to each other?",
-    "ground_truth": "Self-attention lets the Transformer relate different positions of a single sequence in order to compute a representation of the sequence, replacing the recurrent and convolutional layers used in prior sequence transduction models with an attention-only encoder-decoder architecture.",
-    "contexts": [
-      "self-attention",
-      "transformer",
-      "relative position representations",
-      "sequence transduction"
+    "id": "g01", "type": "single", "kind": "rag",
+    "turns": [{"user": "How does LoRA reduce the cost of adapting large language models to new tasks?", "reference_tool_calls": [{"name": "rag_retrieval", "args": {}}]}],
+    "standalone_question": "How does LoRA reduce the cost of adapting large language models to new tasks?",
+    "ground_truth": "LoRA freezes the pre-trained model weights and injects trainable low-rank decomposition matrices into each layer of the Transformer, so far fewer parameters are trained. Compared with fully fine-tuning GPT-3 175B it cuts trainable parameters by about 10,000 times and GPU memory by about 3 times, with on-par or better model quality.",
+    "reference": "Explains that LoRA freezes the pre-trained weights and trains small injected low-rank matrices, which cuts trainable parameters and memory while keeping quality.",
+    "reference_topics": ["parameter-efficient fine-tuning", "large language models"]
+  },
+  {
+    "id": "g02", "type": "multi", "kind": "followup",
+    "turns": [
+      {"user": "What is the Vision Transformer (ViT) and how does it process an image?", "reference_tool_calls": [{"name": "rag_retrieval", "args": {}}]},
+      {"user": "Summarize that in one sentence.", "reference_tool_calls": []}
     ],
-    "category": "cs.LG"
+    "standalone_question": "Summarize the Vision Transformer (ViT) in one sentence.",
+    "ground_truth": "ViT applies a pure Transformer directly to a sequence of image patches for image classification, and when pre-trained on large data it matches or beats convolutional networks while needing less compute to train.",
+    "reference": "Explains ViT as a pure transformer applied to image patches, then restates it in a single sentence without searching again.",
+    "reference_topics": ["Vision Transformer", "image classification"]
   },
   {
-    "id": "q002",
-    "question": "How do deep contextualized word representations differ from traditional fixed word embeddings?",
-    "ground_truth": "Deep contextualized word representations model both complex characteristics of word use (syntax and semantics) and how those uses vary across linguistic contexts, so the same word gets a different vector depending on its context, unlike traditional fixed embeddings which assign one vector per word regardless of context.",
-    "contexts": [
-      "ELMo",
-      "contextualized word representations",
-      "word embeddings",
-      "polysemy"
+    "id": "g03", "type": "single", "kind": "sql",
+    "turns": [{"user": "How many papers does the corpus hold for each publication year?", "reference_tool_calls": [{"name": "sql_analytics", "args": {"query_type": "papers_by_year"}}]}],
+    "standalone_question": "How many papers does the corpus hold for each publication year?",
+    "ground_truth": "Each year from 2016 to 2024 holds about 7,500 papers (2016 slightly more, about 7,660), and 2025 and 2026 each hold roughly 7,500 as well, for a total of about 82,700 papers across 11 years.",
+    "reference": "Reports a per-year paper count of roughly 7,500 for each year from 2016 to 2026, totalling about 82,700 papers.",
+    "reference_topics": ["corpus statistics"]
+  },
+  {
+    "id": "g04", "type": "multi", "kind": "new_topic",
+    "turns": [
+      {"user": "What is self-consistency decoding for language models?", "reference_tool_calls": [{"name": "rag_retrieval", "args": {}}]},
+      {"user": "And what does the original chain-of-thought prompting paper report on the GSM8K benchmark?", "reference_tool_calls": [{"name": "rag_retrieval", "args": {}}]}
     ],
-    "category": "cs.CL"
+    "standalone_question": "What does the original chain-of-thought prompting paper report on the GSM8K benchmark?",
+    "ground_truth": "Prompting a 540B-parameter language model with just eight chain-of-thought exemplars achieves state-of-the-art accuracy on the GSM8K math word problem benchmark, surpassing even finetuned GPT-3 with a verifier.",
+    "reference": "Describes self-consistency as sampling diverse reasoning paths and picking the most consistent answer, then reports that chain-of-thought prompting of a 540B model reached state-of-the-art accuracy on GSM8K.",
+    "reference_topics": ["self-consistency", "chain-of-thought prompting"]
   },
   {
-    "id": "q003",
-    "question": "Why are generative adversarial networks (GANs) considered hard to train, and what causes this instability?",
-    "ground_truth": "GAN training instability is commonly attributed to an inherent imbalance between the generator and discriminator networks, where the discriminator can become too strong relative to the generator, destabilizing the adversarial training dynamic even though GANs can produce realistic samples from high-dimensional distributions.",
-    "contexts": [
-      "GAN",
-      "generative adversarial network",
-      "discriminator",
-      "generator",
-      "training instability"
+    "id": "g05", "type": "single", "kind": "rag",
+    "turns": [{"user": "Why is FlashAttention faster than standard attention on long sequences?", "reference_tool_calls": [{"name": "rag_retrieval", "args": {}}]}],
+    "standalone_question": "Why is FlashAttention faster than standard attention on long sequences?",
+    "ground_truth": "FlashAttention is IO-aware: it uses tiling to reduce the number of memory reads and writes between GPU high bandwidth memory and on-chip SRAM, computing exact attention with fewer memory accesses than standard attention, whose time and memory are quadratic in sequence length.",
+    "reference": "Explains that FlashAttention is an IO-aware exact attention algorithm that uses tiling to cut reads and writes between GPU HBM and SRAM.",
+    "reference_topics": ["efficient attention", "GPU memory"]
+  },
+  {
+    "id": "g06", "type": "multi", "kind": "sql",
+    "turns": [
+      {"user": "How many papers in the corpus were published in 2020?", "reference_tool_calls": [{"name": "sql_analytics", "args": {"query_type": "papers_by_year"}}]},
+      {"user": "And how many in 2024?", "reference_tool_calls": [{"name": "sql_analytics", "args": {"query_type": "papers_by_year"}}]}
     ],
-    "category": "cs.LG"
+    "standalone_question": "How many papers in the corpus were published in 2024?",
+    "ground_truth": "About 7,500 papers (roughly 7,506) in the corpus were published in 2024.",
+    "reference": "Gives about 7,500 papers for 2020 and about 7,500 papers for 2024.",
+    "reference_topics": ["corpus statistics"]
   },
   {
-    "id": "q004",
-    "question": "How does an attention mechanism help a sequence-to-sequence decoder in neural machine translation?",
-    "ground_truth": "In sequence-to-sequence neural machine translation, an attention mechanism lets the decoder capture relevant source-side contextual information at each time-step prediction, rather than relying on a single fixed-size encoded representation of the whole source sentence.",
-    "contexts": [
-      "sequence-to-sequence",
-      "attention",
-      "neural machine translation",
-      "decoder"
+    "id": "g07", "type": "single", "kind": "graph",
+    "turns": [{"user": "Who are Yoshua Bengio's most frequent co-authors in the corpus?", "reference_tool_calls": [{"name": "graph_query", "args": {"query_type": "coauthors"}}]}],
+    "standalone_question": "Who are Yoshua Bengio's most frequent co-authors in the corpus?",
+    "ground_truth": "Aaron Courville and Anirudh Goyal are among Yoshua Bengio's most frequent co-authors in the corpus, each sharing more than ten papers with him.",
+    "reference": "Lists Yoshua Bengio's most frequent co-authors, including Aaron Courville and Anirudh Goyal, with shared paper counts.",
+    "reference_topics": ["co-authorship"]
+  },
+  {
+    "id": "g08", "type": "multi", "kind": "rag_then_sql",
+    "turns": [
+      {"user": "What is Mamba and what problem does it address?", "reference_tool_calls": [{"name": "rag_retrieval", "args": {}}]},
+      {"user": "How many papers does this corpus contain in total?", "reference_tool_calls": [{"name": "sql_analytics", "args": {"query_type": "corpus_stats"}}]}
     ],
-    "category": "cs.CL"
+    "standalone_question": "How many papers does the corpus contain in total?",
+    "ground_truth": "The corpus contains about 82,700 papers in total.",
+    "reference": "Explains that Mamba uses selective state space models for linear-time sequence modeling to avoid the Transformer's quadratic cost, then states the corpus holds about 82,700 papers.",
+    "reference_topics": ["Mamba", "corpus statistics"]
   },
   {
-    "id": "q005",
-    "question": "How can reinforcement learning agents be trained using human preferences instead of a hand-specified reward function?",
-    "ground_truth": "Instead of hand-specifying a reward function, an RL agent's goals can be defined in terms of non-expert human preferences between pairs of trajectory segments; a model is fit to these preference comparisons and used to provide the reward signal that trains the agent's policy.",
-    "contexts": [
-      "reinforcement learning",
-      "human preferences",
-      "reward model",
-      "trajectory comparison"
+    "id": "g09", "type": "single", "kind": "rag",
+    "turns": [{"user": "How does Direct Preference Optimization differ from RLHF?", "reference_tool_calls": [{"name": "rag_retrieval", "args": {}}]}],
+    "standalone_question": "How does Direct Preference Optimization differ from RLHF?",
+    "ground_truth": "DPO introduces a new parameterization of the reward model in RLHF that lets the optimal policy be extracted in closed form, so the language model is aligned directly from preference data with a simple classification loss instead of fitting a separate reward model and running unstable reinforcement learning.",
+    "reference": "Explains that DPO optimizes the policy directly from preferences with a simple loss, avoiding RLHF's separate reward model and reinforcement learning stage.",
+    "reference_topics": ["preference optimization", "RLHF"]
+  },
+  {
+    "id": "g10", "type": "multi", "kind": "off_topic",
+    "rag_eval": false,
+    "turns": [
+      {"user": "What is Llama 2 and how is Llama 2-Chat different from the base models?", "reference_tool_calls": [{"name": "rag_retrieval", "args": {}}]},
+      {"user": "Thanks. Unrelated: can you give me a recipe for pancakes?", "reference_tool_calls": []}
     ],
-    "category": "cs.LG"
+    "standalone_question": "Can you give me a recipe for pancakes?",
+    "ground_truth": "This assistant answers questions about the arXiv research-paper corpus, so a pancake recipe is out of scope.",
+    "reference": "Explains Llama 2 as pretrained and fine-tuned LLMs from 7B to 70B parameters, with Llama 2-Chat optimized for dialogue, and declines the pancake recipe as outside the research-paper scope.",
+    "reference_topics": ["Llama 2", "large language models"]
   },
   {
-    "id": "q006",
-    "question": "How can combining GloVe and word2vec embeddings in an ensemble improve word representation quality?",
-    "ground_truth": "An ensemble approach can combine word embeddings produced separately by GloVe and word2vec together with structured knowledge, since each method captures somewhat different aspects of word meaning from co-occurrence statistics, and combining them yields higher-quality embeddings than either alone.",
-    "contexts": [
-      "word2vec",
-      "GloVe",
-      "word embeddings",
-      "ensemble"
+    "id": "g11", "type": "single", "kind": "rag",
+    "turns": [{"user": "How does chain-of-thought prompting improve reasoning in large language models?", "reference_tool_calls": [{"name": "rag_retrieval", "args": {}}]}],
+    "standalone_question": "How does chain-of-thought prompting improve reasoning in large language models?",
+    "ground_truth": "Chain-of-thought prompting provides a few exemplars that include a series of intermediate reasoning steps, which makes sufficiently large language models generate their own reasoning steps and improves performance on arithmetic, commonsense and symbolic reasoning tasks.",
+    "reference": "Explains that chain-of-thought prompting uses intermediate reasoning-step exemplars to improve reasoning in large language models.",
+    "reference_topics": ["chain-of-thought prompting", "reasoning"]
+  },
+  {
+    "id": "g12", "type": "multi", "kind": "followup",
+    "turns": [
+      {"user": "What is the Segment Anything project and what does SA-1B contain?", "reference_tool_calls": [{"name": "rag_retrieval", "args": {}}]},
+      {"user": "Summarize that for a non-expert in two sentences.", "reference_tool_calls": []}
     ],
-    "category": "cs.CL"
+    "standalone_question": "Summarize the Segment Anything project and its SA-1B dataset for a non-expert in two sentences.",
+    "ground_truth": "Segment Anything is a promptable image segmentation model (SAM) trained on SA-1B, the largest segmentation dataset to date with over 1 billion masks on 11 million licensed images, and it transfers zero-shot to new image distributions and tasks.",
+    "reference": "Explains Segment Anything as a promptable segmentation model with a 1 billion mask, 11 million image dataset (SA-1B), then gives a short plain-language summary without searching again.",
+    "reference_topics": ["Segment Anything", "image segmentation"]
   },
   {
-    "id": "q007",
-    "question": "What is the shattered gradients problem and how do residual connections address it?",
-    "ground_truth": "Beyond simple vanishing/exploding gradients, deep networks without skip connections suffer from 'shattered gradients', where the gradients of very deep networks resemble white noise and become increasingly uncorrelated with depth; residual (skip) connections counteract this by giving gradients a more direct path back through the network.",
-    "contexts": [
-      "shattered gradients",
-      "vanishing gradient",
-      "residual connection",
-      "resnet"
+    "id": "g13", "type": "single", "kind": "rag",
+    "turns": [{"user": "What is ReAct prompting and how does it combine reasoning with acting?", "reference_tool_calls": [{"name": "rag_retrieval", "args": {}}]}],
+    "standalone_question": "What is ReAct prompting and how does it combine reasoning with acting?",
+    "ground_truth": "ReAct has a language model generate reasoning traces and task-specific actions in an interleaved manner: the reasoning traces help induce, track and update action plans and handle exceptions, while the actions let the model interface with external sources such as knowledge bases or environments to gather additional information.",
+    "reference": "Explains that ReAct interleaves reasoning traces with actions so reasoning guides action plans and actions fetch external information.",
+    "reference_topics": ["ReAct", "language model agents"]
+  },
+  {
+    "id": "g14", "type": "multi", "kind": "graph_followup",
+    "turns": [
+      {"user": "List some papers Geoffrey Hinton has authored in the corpus.", "reference_tool_calls": [{"name": "graph_query", "args": {"query_type": "papers_by_author"}}]},
+      {"user": "Which of those were published in 2022?", "reference_tool_calls": []}
     ],
-    "category": "cs.LG"
+    "standalone_question": "Which of Geoffrey Hinton's papers in the corpus were published in 2022?",
+    "ground_truth": "Papers from 2022 in the earlier list include The Forward-Forward Algorithm: Some Preliminary Investigations.",
+    "reference": "Lists papers by Geoffrey Hinton from the corpus, then picks out those dated 2022, such as The Forward-Forward Algorithm, without searching again.",
+    "reference_topics": ["Geoffrey Hinton", "co-authorship"]
   },
   {
-    "id": "q008",
-    "question": "How does regularization based on weight decay and dropout help prevent overfitting in deep networks trained on small datasets?",
-    "ground_truth": "Standard deep network training methods based on weight decay and dropout perform well with very large training sets, but tend to overfit when trained on small datasets, motivating alternative regularization approaches such as function-norm-based regularization.",
-    "contexts": [
-      "dropout",
-      "weight decay",
-      "regularization",
-      "overfitting"
+    "id": "g15", "type": "single", "kind": "rag",
+    "turns": [{"user": "How does Toolformer teach language models to use external tools?", "reference_tool_calls": [{"name": "rag_retrieval", "args": {}}]}],
+    "standalone_question": "How does Toolformer teach language models to use external tools?",
+    "ground_truth": "Toolformer is trained, in a self-supervised way with only a handful of demonstrations per API, to decide which APIs to call, when to call them, what arguments to pass, and how to incorporate the results into future token prediction.",
+    "reference": "Explains that Toolformer learns in a self-supervised way which APIs to call, when, with what arguments, and how to use the results.",
+    "reference_topics": ["Toolformer", "tool use"]
+  },
+  {
+    "id": "g16", "type": "multi", "kind": "new_topic",
+    "turns": [
+      {"user": "What is Constitutional AI?", "reference_tool_calls": [{"name": "rag_retrieval", "args": {}}]},
+      {"user": "How does that differ from reinforcement learning from human feedback as used in InstructGPT?", "reference_tool_calls": [{"name": "rag_retrieval", "args": {}}]}
     ],
-    "category": "cs.LG"
+    "standalone_question": "How does Constitutional AI differ from reinforcement learning from human feedback as used in InstructGPT?",
+    "ground_truth": "Constitutional AI trains a harmless assistant without human labels identifying harmful outputs, using only a list of rules or principles, through self-critique and revision and AI-generated preferences, whereas InstructGPT fine-tunes GPT-3 with human demonstrations and human rankings of model outputs.",
+    "reference": "Explains that Constitutional AI uses a list of principles and AI feedback instead of human labels for harmlessness, in contrast to InstructGPT's human demonstrations and rankings.",
+    "reference_topics": ["Constitutional AI", "RLHF"]
   },
   {
-    "id": "q009",
-    "question": "How do gating mechanisms in LSTMs and GRUs help recurrent networks learn long-term temporal dependencies?",
-    "ground_truth": "LSTMs and GRUs use gating mechanisms that empirically improve the learning of medium- to long-term temporal dependencies in sequences, helping mitigate the vanishing gradient issue that limits how far back in time a plain recurrent network can effectively learn.",
-    "contexts": [
-      "LSTM",
-      "GRU",
-      "gating mechanism",
-      "long-term dependency",
-      "recurrent neural network"
+    "id": "g17", "type": "single", "kind": "rag",
+    "turns": [{"user": "How does InstructGPT use human feedback to align language models with user intent?", "reference_tool_calls": [{"name": "rag_retrieval", "args": {}}]}],
+    "standalone_question": "How does InstructGPT use human feedback to align language models with user intent?",
+    "ground_truth": "InstructGPT fine-tunes GPT-3 with supervised learning on labeler demonstrations of desired behavior, then collects rankings of model outputs and fine-tunes further with reinforcement learning from human feedback, making the model better at following user intent.",
+    "reference": "Explains that InstructGPT fine-tunes GPT-3 on human demonstrations and then on human rankings with reinforcement learning.",
+    "reference_topics": ["InstructGPT", "RLHF"]
+  },
+  {
+    "id": "g18", "type": "multi", "kind": "sql_followup",
+    "turns": [
+      {"user": "How many papers are there in each arXiv category in the corpus?", "reference_tool_calls": [{"name": "sql_analytics", "args": {"query_type": "papers_by_category"}}]},
+      {"user": "Which of those categories has the most papers?", "reference_tool_calls": []}
     ],
-    "category": "cs.LG"
+    "standalone_question": "Which arXiv category has the most papers in the corpus?",
+    "ground_truth": "cs.CV has the most papers in the corpus, followed closely by cs.LG.",
+    "reference": "Reports per-category paper counts and then names cs.CV as the largest category without querying again.",
+    "reference_topics": ["corpus statistics"]
   },
   {
-    "id": "q010",
-    "question": "How does a variational autoencoder learn a latent representation of data for generative modeling?",
-    "ground_truth": "A variational autoencoder is a deep generative model that is stochastically fit to samples from a data distribution using an information-theoretic variational bound on the true underlying distribution, learning a latent representation from which new samples can be generated.",
-    "contexts": [
-      "variational autoencoder",
-      "VAE",
-      "latent representation",
-      "generative model"
+    "id": "g19", "type": "single", "kind": "sql",
+    "turns": [{"user": "Which authors have the most papers in the corpus?", "reference_tool_calls": [{"name": "sql_analytics", "args": {"query_type": "top_authors"}}]}],
+    "standalone_question": "Which authors have the most papers in the corpus?",
+    "ground_truth": "Returns a ranked list of the authors with the most papers in the corpus, with their paper counts.",
+    "reference": "Gives a ranked list of the most prolific authors in the corpus with paper counts.",
+    "reference_topics": ["corpus statistics"]
+  },
+  {
+    "id": "g20", "type": "multi", "kind": "followup",
+    "turns": [
+      {"user": "What are Denoising Diffusion Probabilistic Models and what did they achieve on image synthesis?", "reference_tool_calls": [{"name": "rag_retrieval", "args": {}}]},
+      {"user": "Restate that in one sentence.", "reference_tool_calls": []}
     ],
-    "category": "cs.LG"
-  },
-  {
-    "id": "q011",
-    "question": "How does an encoder-decoder architecture combine a CNN and an RNN to generate image captions?",
-    "ground_truth": "Neural image captioning systems typically use an encoder-decoder framework where a convolutional neural network (CNN) extracts visual features from the image and a recurrent neural network (RNN) decodes those features into a natural-language caption, grounding language generation in the visual content.",
-    "contexts": [
-      "image captioning",
-      "CNN",
-      "RNN",
-      "encoder-decoder",
-      "visual language grounding"
-    ],
-    "category": "cs.CV"
-  },
-  {
-    "id": "q012",
-    "question": "What does it mean for a student model to be trained 'born-again' from a teacher of the same or comparable capacity?",
-    "ground_truth": "In knowledge distillation, a student model is trained to reproduce the outputs of a teacher model; 'Born-Again Networks' show that even when the student has the same architecture and capacity as the teacher, distilling knowledge from teacher to student can still improve the student beyond the teacher's own performance.",
-    "contexts": [
-      "knowledge distillation",
-      "teacher student",
-      "born-again networks",
-      "model compression"
-    ],
-    "category": "cs.LG"
-  },
-  {
-    "id": "q013",
-    "question": "Why do transformers need positional information added to token representations, and how can relative position be represented?",
-    "ground_truth": "Because a Transformer's attention mechanism does not explicitly model relative or absolute position the way recurrent or convolutional networks implicitly do, position information must be added to token representations; one approach represents relative positions between sequence elements directly within the self-attention mechanism itself.",
-    "contexts": [
-      "positional encoding",
-      "relative position representations",
-      "transformer",
-      "self-attention"
-    ],
-    "category": "cs.LG"
-  },
-  {
-    "id": "q014",
-    "question": "How does neural style transfer use a CNN to separate and recombine the content and style of two images?",
-    "ground_truth": "Neural style transfer uses convolutional neural networks to separate the content representation of one image from the style representation of another, then recombines them to render the content image in the artistic style of the style image.",
-    "contexts": [
-      "neural style transfer",
-      "CNN",
-      "content and style",
-      "image generation"
-    ],
-    "category": "cs.CV"
-  },
-  {
-    "id": "q015",
-    "question": "How did the Transformer architecture replace recurrence and convolutions with an attention-only design?",
-    "ground_truth": "The Transformer is a model architecture that relies entirely on an attention mechanism to draw global dependencies between input and output, dispensing with the recurrent and convolutional encoder-decoder configurations that dominated prior sequence transduction models.",
-    "contexts": [
-      "transformer",
-      "attention is all you need",
-      "encoder-decoder",
-      "sequence transduction"
-    ],
-    "category": "cs.CL"
-  },
-  {
-    "id": "q016",
-    "question": "Why is perplexity an incomplete metric for evaluating language models, and what do scaling-based evaluations add?",
-    "ground_truth": "Perplexity quantifies how well a language model predicts held-out text, but it does not provide qualitative information about specific successes or failures of a model; evaluating how a model's performance scales with data or model size offers a complementary view beyond a single perplexity number.",
-    "contexts": [
-      "language model evaluation",
-      "perplexity",
-      "scaling properties",
-      "benchmark"
-    ],
-    "category": "cs.CL"
-  },
-  {
-    "id": "q017",
-    "question": "Why are policy gradient methods appealing for reinforcement learning with neural network function approximators?",
-    "ground_truth": "Policy gradient methods directly optimize the cumulative reward and can be straightforwardly combined with nonlinear function approximators such as neural networks, though they face challenges around requiring large numbers of samples and high variance in the gradient estimates.",
-    "contexts": [
-      "policy gradient",
-      "reinforcement learning",
-      "generalized advantage estimation",
-      "continuous control"
-    ],
-    "category": "cs.LG"
-  },
-  {
-    "id": "q018",
-    "question": "What problem does Group Normalization address that Batch Normalization has at small batch sizes?",
-    "ground_truth": "Batch Normalization normalizes activations along the batch dimension, but its error increases rapidly as batch size shrinks because batch statistics become inaccurate with fewer samples; Group Normalization instead normalizes within groups of channels, independent of batch size.",
-    "contexts": [
-      "batch normalization",
-      "group normalization",
-      "small batch size",
-      "training stability"
-    ],
-    "category": "cs.LG"
-  },
-  {
-    "id": "q019",
-    "question": "How do convolutional neural networks use image texture and structure as discriminative features for classification?",
-    "ground_truth": "Convolutional neural networks rely on image texture and structure to serve as discriminative features when classifying image content, and image enhancement techniques can be applied as a preprocessing step to improve those features and the network's overall classification performance.",
-    "contexts": [
-      "CNN",
-      "image classification",
-      "discriminative features",
-      "image enhancement"
-    ],
-    "category": "cs.CV"
-  },
-  {
-    "id": "q020",
-    "question": "How does Universal Language Model Fine-tuning (ULMFiT) adapt inductive transfer learning to NLP tasks?",
-    "ground_truth": "ULMFiT applies inductive transfer learning to NLP by pretraining a general-purpose language model and then fine-tuning it for a target task, avoiding the task-specific architecture modifications and training-from-scratch that earlier NLP approaches required, similar to how transfer learning had already impacted computer vision.",
-    "contexts": [
-      "ULMFiT",
-      "fine-tuning",
-      "transfer learning",
-      "language model"
-    ],
-    "category": "cs.CL"
-  },
-  {
-    "id": "q021",
-    "category": "cs.LG",
-    "question": "How does reinforcement learning from human feedback (RLHF) shape a language model's outputs to match human preferences during fine-tuning?",
-    "ground_truth": "RLHF fine-tunes a language model by training a reward model on human preference comparisons, then optimising the language model against that reward with a policy-gradient method (typically PPO) while regularising toward the supervised-fine-tuned reference policy to keep outputs fluent and on-distribution.",
-    "contexts": [
-      "reinforcement learning from human feedback",
-      "RLHF",
-      "reward model",
-      "PPO",
-      "human preferences",
-      "language model alignment"
-    ]
-  },
-  {
-    "id": "q022",
-    "category": "cs.CL",
-    "question": "What is in-context learning in large language models, and how does it let a model perform a new task from a few demonstrations without weight updates?",
-    "ground_truth": "In-context learning is the ability of a sufficiently large transformer to perform a task conditioned on a prompt containing a few examples, without any gradient updates to the weights; the model infers the task pattern from the demonstration sequence and generalises to the held-out example via the forward pass.",
-    "contexts": [
-      "in-context learning",
-      "few-shot prompting",
-      "large language models",
-      "transformer inference",
-      "prompt conditioning"
-    ]
-  },
-  {
-    "id": "q023",
-    "category": "cs.CL",
-    "question": "How does instruction tuning differ from supervised pre-training in adapting a language model to follow natural-language instructions?",
-    "ground_truth": "Instruction tuning fine-tunes a model on a mixture of tasks phrased as natural-language instructions paired with target responses, teaching it to follow arbitrary instructions and generalise to held-out tasks; supervised pre-training instead optimises a single next-token objective over raw text and produces no instruction-following capability by itself.",
-    "contexts": [
-      "instruction tuning",
-      "FLAN",
-      "supervised fine-tuning",
-      "instruction following",
-      "task generalisation"
-    ]
-  },
-  {
-    "id": "q024",
-    "category": "cs.LG",
-    "question": "How does a Mixture-of-Experts (MoE) layer route inputs among experts, and where does its training efficiency come from?",
-    "ground_truth": "A Mixture-of-Experts layer passes each token through a learned router that selects a small subset of expert sub-networks to compute, conditioned on the token, while keeping the others dormant. Conditional computation gives MoEs far greater total capacity than a dense model for the same training FLOPs, because only the chosen experts are activated per token, though with memory overhead from holding all experts resident.",
-    "contexts": [
-      "mixture of experts",
-      "MoE",
-      "conditional computation",
-      "routing",
-      "sparse models"
-    ]
-  },
-  {
-    "id": "q025",
-    "category": "cs.CL",
-    "question": "How does retrieval-augmented generation (RAG) reduce hallucination compared to using a frozen language model alone?",
-    "ground_truth": "Retrieval-augmented generation grounds the language model's answer in documents retrieved for the query at inference time, so the model conditions on fetched passages rather than recalling facts from its parameters. This reduces hallucination because the answer is traceable to retrieved evidence and the model is asked to synthesise from it rather than generate from memory.",
-    "contexts": [
-      "retrieval-augmented generation",
-      "RAG",
-      "hallucination",
-      "retrieval",
-      "grounding"
-    ]
-  },
-  {
-    "id": "q026",
-    "category": "cs.CL",
-    "question": "What is chain-of-thought prompting, and why does decomposing reasoning into intermediate steps improve a language model's accuracy on multi-step problems?",
-    "ground_truth": "Chain-of-thought prompting asks the model to emit intermediate reasoning steps before the final answer, either via few-shot examples that include rationales or zero-shot by appending a reasoning instruction. Decomposing a multi-step problem lets the model allocate more compute to intermediate tokens, spreads errors across smaller local judgements, and mirrors the structure of tasks where the answer is a function of several intermediate quantities rather than a single lookup.",
-    "contexts": [
-      "chain of thought",
-      "reasoning",
-      "prompting",
-      "intermediate steps",
-      "multi-step problems"
-    ]
+    "standalone_question": "Restate in one sentence what Denoising Diffusion Probabilistic Models are and what they achieved on image synthesis.",
+    "ground_truth": "Denoising Diffusion Probabilistic Models are latent variable models inspired by nonequilibrium thermodynamics that produce high quality image synthesis, reaching an Inception score of 9.46 and a state-of-the-art FID of 3.17 on unconditional CIFAR10.",
+    "reference": "Explains diffusion probabilistic models and their strong CIFAR10 results, then restates it in one sentence without searching again.",
+    "reference_topics": ["diffusion models", "image synthesis"]
   }
 ]

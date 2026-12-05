@@ -44,6 +44,35 @@ _CONSTRAINTS = (
 )
 
 
+# Aura Free allows 200k nodes / 400k relationships. Stop a little short so a rerun's MERGEs never hit the
+# hard limit, which would fail the nightly job instead of just skipping new papers.
+NODE_CAP = 190_000
+REL_CAP = 380_000
+
+
+async def graph_counts(driver) -> tuple[int, int]:
+    """(nodes, relationships) currently in the graph. Cheap (count store), and, being the first
+    thing every nightly run does, it is also the keep-alive that stops Aura Free pausing an idle
+    instance after ~3 days (and deleting it after ~30)."""
+    async with driver.session() as session:
+        nodes = await (await session.run("MATCH (n) RETURN count(n) AS c")).single()
+        rels = await (await session.run("MATCH ()-[r]->() RETURN count(r) AS c")).single()
+    return nodes["c"], rels["c"]
+
+
+def select_within_caps(papers: list[dict], nodes: int, rels: int) -> list[dict]:
+    """Longest prefix of `papers` that fits under the caps (upper bound: every author, category and the
+    paper itself counted as new, so an already-synced paper is over- not under-counted)."""
+    kept = []
+    for paper in papers:
+        n_links = len(paper.get("authors") or []) + len(paper.get("categories") or [])
+        if nodes + 1 + n_links > NODE_CAP or rels + n_links > REL_CAP:
+            break
+        kept.append(paper)
+        nodes, rels = nodes + 1 + n_links, rels + n_links
+    return kept
+
+
 async def sync_papers_to_graph(driver, papers: list[dict]) -> int:
     """
     Sync a list of paper dicts into Neo4j.
@@ -92,8 +121,16 @@ async def run_sync(limit: int = 50_000, since_hours: int | None = None, per_year
     from db.connection import get_connection, init_pool
     from graph.neo4j_client import get_driver
 
-    await init_pool()
     driver = get_driver()
+    # First, before Postgres: this query is the keep-alive, so it must happen even if nothing
+    # is new, the graph is full, or the database step below fails.
+    nodes, rels = await graph_counts(driver)
+    logger.info("Neo4j holds %d nodes / %d relationships (caps %d / %d)", nodes, rels, NODE_CAP, REL_CAP)
+    if nodes >= NODE_CAP or rels >= REL_CAP:
+        logger.warning("Graph is at its free-tier cap; skipping writes. New papers stay searchable in Postgres.")
+        return {"synced": 0, "skipped": "cap", "nodes": nodes, "relationships": rels}
+
+    await init_pool()
 
     async with get_connection() as conn:
         async with conn.cursor() as cur:
@@ -114,9 +151,12 @@ async def run_sync(limit: int = 50_000, since_hours: int | None = None, per_year
             rows = await cur.fetchall()
             papers = [dict(zip(col_names, row)) for row in rows]
 
-    count = await sync_papers_to_graph(driver, papers)
+    fitting = select_within_caps(papers, nodes, rels)
+    if len(fitting) < len(papers):
+        logger.warning("Only %d of %d papers fit under the graph caps; the rest stay in Postgres only.", len(fitting), len(papers))
+    count = await sync_papers_to_graph(driver, fitting)
     logger.info("Synced %d papers to Neo4j", count)
-    return {"synced": count}
+    return {"synced": count, "nodes": nodes, "relationships": rels}
 
 
 def parse_args():
