@@ -162,7 +162,7 @@ def test_judge_model_defaults_to_a_groq_model_with_a_separate_quota_bucket():
     args = parse_args([])
     assert args.judge_model == "openai/gpt-oss-120b"
     # Never a model in the generation chain — it would grade its own answers.
-    assert args.judge_model not in (LLMGateway.GROQ_MODEL, LLMGateway.GROQ_FALLBACK_MODEL)
+    assert args.judge_model not in (LLMGateway.GROQ_MODEL, LLMGateway.GROQ_FALLBACK_MODEL, LLMGateway.CRITIC_MODEL)
 
 
 @pytest.mark.asyncio
@@ -261,3 +261,57 @@ def test_judge_concurrency_is_bounded():
     assert GROQ_JUDGE_MAX_RETRIES >= 4
     # 1024 truncated faithfulness output; 8192 trips the 8000 TPM cap per request
     assert 1024 < JUDGE_MAX_TOKENS * JUDGE_MAX_WORKERS < 8000
+
+
+# --- judge quota (gpt-oss-120b: 8K TPM, 200K TPD, 1K RPD) ---------------------
+
+def test_judge_quota_blocks_past_tpm_then_releases():
+    from eval.run_ragas import _JudgeQuota
+
+    q = _JudgeQuota(tpm=1000, run_tokens=10_000, run_requests=100)
+    q.acquire(600)
+    # Shrink the window so the test doesn't sleep 60s: age the first entry.
+    q._window[0][0] -= 59.8
+    start = time.monotonic()
+    q.acquire(600)  # 600 + 600 > 1000 -> must wait for the first entry to age out
+    assert 0.1 < time.monotonic() - start < 2.0
+
+
+def test_judge_quota_stops_at_run_budget_instead_of_retrying():
+    from eval.run_ragas import JudgeBudgetExceeded, _JudgeQuota
+
+    q = _JudgeQuota(tpm=10_000, run_tokens=1000, run_requests=100)
+    q.acquire(900)
+    with pytest.raises(JudgeBudgetExceeded):
+        q.acquire(200)
+
+
+def test_judge_quota_stops_at_request_budget():
+    from eval.run_ragas import JudgeBudgetExceeded, _JudgeQuota
+
+    q = _JudgeQuota(tpm=10_000, run_tokens=100_000, run_requests=2)
+    q.acquire(10)
+    q.acquire(10)
+    with pytest.raises(JudgeBudgetExceeded):
+        q.acquire(10)
+
+
+def test_judge_quota_settle_replaces_estimate_with_real_usage():
+    from eval.run_ragas import _JudgeQuota
+
+    q = _JudgeQuota(tpm=10_000, run_tokens=100_000, run_requests=100)
+    entry = q.acquire(800)
+    q.settle(entry, 300)
+    assert q.tokens_used == 300
+
+
+def test_default_limit_fits_daily_token_budget():
+    from eval.run_ragas import (
+        JUDGE_RUN_TOKEN_BUDGET,
+        JUDGE_TOKENS_PER_QUESTION,
+        MAX_JUDGE_QUESTIONS,
+        parse_args,
+    )
+
+    assert parse_args([]).limit * JUDGE_TOKENS_PER_QUESTION <= JUDGE_RUN_TOKEN_BUDGET
+    assert MAX_JUDGE_QUESTIONS * JUDGE_TOKENS_PER_QUESTION <= JUDGE_RUN_TOKEN_BUDGET <= 200_000

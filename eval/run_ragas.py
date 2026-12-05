@@ -100,6 +100,72 @@ def _rate_limit_method(obj, method_name: str, limiter: "_SlidingWindowRateLimite
     setattr(obj, method_name, _rate_limited)
 
 
+class JudgeBudgetExceeded(RuntimeError):
+    """The run has spent its judge token/request budget; stop instead of retrying into a 429."""
+
+
+class _JudgeQuota:
+    """Keeps judge traffic inside gpt-oss-120b's Groq limits: tokens per trailing minute
+    (TPM) and a hard per-run cap on tokens and requests (the daily limits, TPD/RPD).
+
+    Pre-call it reserves an estimate; post-call it swaps in the real `usage` so a
+    chronic over- or under-estimate does not drift. Thread-safe (RAGAS uses threads).
+    """
+
+    def __init__(self, tpm: int, run_tokens: int, run_requests: int) -> None:
+        self._tpm, self._run_tokens, self._run_requests = tpm, run_tokens, run_requests
+        self._lock = threading.Lock()
+        self._window: deque[list] = deque()  # [timestamp, tokens]
+        self.tokens_used = 0
+        self.requests_used = 0
+
+    def acquire(self, est_tokens: int) -> list:
+        while True:
+            with self._lock:
+                if self.tokens_used + est_tokens > self._run_tokens or self.requests_used >= self._run_requests:
+                    raise JudgeBudgetExceeded(
+                        f"judge budget spent ({self.tokens_used} tokens, {self.requests_used} requests)"
+                    )
+                now = time.monotonic()
+                while self._window and now - self._window[0][0] >= 60.0:
+                    self._window.popleft()
+                in_window = sum(t for _, t in self._window)
+                # `not self._window`: one call larger than the budget must still be able to run.
+                if not self._window or in_window + est_tokens <= self._tpm:
+                    entry = [now, est_tokens]
+                    self._window.append(entry)
+                    self.tokens_used += est_tokens
+                    self.requests_used += 1
+                    return entry
+                wait = 60.0 - (now - self._window[0][0])
+            time.sleep(max(wait, 0.05))
+
+    def settle(self, entry: list, actual_tokens: int) -> None:
+        with self._lock:
+            self.tokens_used += actual_tokens - entry[1]
+            entry[1] = actual_tokens
+
+
+def _estimate_tokens(messages) -> int:
+    chars = sum(len(str(m.get("content", ""))) for m in (messages or []))
+    return chars // 3 + JUDGE_EST_OUTPUT_TOKENS  # ~3 chars/token is deliberately pessimistic
+
+
+def _quota_limit_method(obj, method_name: str, quota: "_JudgeQuota") -> None:
+    """Patch `obj.method_name` to reserve from `quota` first and settle with the real usage."""
+    original = getattr(obj, method_name)
+
+    def _limited(*args, **kwargs):
+        entry = quota.acquire(_estimate_tokens(kwargs.get("messages")))
+        resp = original(*args, **kwargs)
+        total = getattr(getattr(resp, "usage", None), "total_tokens", None)
+        if isinstance(total, int):
+            quota.settle(entry, total)
+        return resp
+
+    setattr(obj, method_name, _limited)
+
+
 # Headroom under each free-tier RPM cap for the LLMGateway calls that generate
 # RAG answers during CI (Groq 30 RPM, NVIDIA NIM ~40 RPM free tier) — leaves
 # room for the gateway's own retry/backoff traffic without tripping 429s.
@@ -116,6 +182,24 @@ GROQ_JUDGE_MAX_RPM = 20  # under Groq's 30 RPM free tier
 GROQ_JUDGE_MAX_RETRIES = 6
 JUDGE_MAX_WORKERS = 2
 JUDGE_MAX_TOKENS = 2048
+
+# openai/gpt-oss-120b free-tier limits on Groq: 30 RPM, 1K RPD, 8K TPM, 200K TPD.
+# The RPM cap above was the only one enforced, but tokens are what bind: a 6-question
+# CI run spends roughly 10 judge calls per question, and the 8K TPM / 200K TPD caps
+# arrived first. The old default of --limit 20 projects past the daily cap, after
+# which every call 429s, the SDK retries 6x, and ragas retried each job 10x more —
+# the >30 min runs. These budgets stop *before* a cap, and fail fast when hit.
+JUDGE_TPM_BUDGET = 7_000          # of 8K TPM (headroom for the estimate being off)
+JUDGE_RUN_TOKEN_BUDGET = 150_000  # of 200K TPD (leaves room for a rerun the same day)
+JUDGE_RUN_REQUEST_BUDGET = 500    # of 1K RPD
+# Measured upper bound, not a guess: 6 questions finished in 8.4 min while TPM-bound
+# (<= ~67K tokens), i.e. <= ~11K per question. Recalibrate from the usage line the
+# run now logs.
+JUDGE_TOKENS_PER_QUESTION = 12_000
+MAX_JUDGE_QUESTIONS = JUDGE_RUN_TOKEN_BUDGET // JUDGE_TOKENS_PER_QUESTION
+JUDGE_EST_OUTPUT_TOKENS = 600     # pre-call guess for the completion; replaced by real usage
+RAGAS_JOB_MAX_RETRIES = 2         # ragas default is 10, on top of the SDK's own retries
+RAGAS_JOB_TIMEOUT = 300
 
 # answer_relevancy's embeddings. Gemini's OpenAI-compatible endpoint serves these;
 # unlike the 5 RPM chat tier that ruled Gemini out as the *judge*, the embeddings
@@ -168,7 +252,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Run RAGAS evaluation over golden set")
     p.add_argument("--golden", default="eval/golden_set.json", help="Path to golden set JSON")
     p.add_argument("--ci", action="store_true", help="CI mode: exit 1 if thresholds not met")
-    p.add_argument("--limit", type=int, default=20, help="Max questions to evaluate")
+    p.add_argument("--limit", type=int, default=6, help=f"Max questions to evaluate (clamped to {MAX_JUDGE_QUESTIONS} to stay inside the judge's daily token limit)")
     p.add_argument("--judge-model", default="openai/gpt-oss-120b", help="LLM judge model for RAGAS, served by Groq (not NVIDIA NIM) — NIM's free-tier queue proved too slow/unreliable for CI. gpt-oss-120b is chosen for faithfulness (the strictest, claim-by-claim metric); it is deliberately a different Groq model from answer generation (LLMGateway.GROQ_MODEL), since Groq tracks daily token quota per model. Production no longer routes to it, so its quota is effectively dedicated to judging. 2026-12-02 spot check: it and gpt-oss-20b both scored 24/24 on easy fabricated-claim cases, so the 120b choice rests on headroom for subtle errors, not a measured gap.")
     p.add_argument("--mlflow-uri", default="", help="MLflow tracking URI (defaults to MLFLOW_TRACKING_URI env)")
     p.add_argument("--experiment-name", default="rag-quality-gate", help="MLflow experiment name")
@@ -215,8 +299,14 @@ async def run_evaluation(args: argparse.Namespace) -> dict:
         logger.error("Golden set not found: %s", golden_path)
         sys.exit(1)
 
+    limit = min(args.limit, MAX_JUDGE_QUESTIONS)
+    if limit < args.limit:
+        logger.warning(
+            "--limit %d exceeds the judge's daily token budget; clamped to %d questions",
+            args.limit, limit,
+        )
     with open(golden_path) as f:
-        golden_set = json.load(f)[: args.limit]
+        golden_set = json.load(f)[:limit]
 
     logger.info("Loaded %d questions from golden set", len(golden_set))
 
@@ -324,6 +414,8 @@ async def run_evaluation(args: argparse.Namespace) -> dict:
             max_retries=GROQ_JUDGE_MAX_RETRIES,
         )
         _rate_limit_method(groq_client.chat.completions, "create", groq_judge_limiter)
+        judge_quota = _JudgeQuota(JUDGE_TPM_BUDGET, JUDGE_RUN_TOKEN_BUDGET, JUDGE_RUN_REQUEST_BUDGET)
+        _quota_limit_method(groq_client.chat.completions, "create", judge_quota)
         # reasoning_effort="low" is load-bearing, not a tuning knob. gpt-oss emits
         # hidden reasoning before content, and under RAGAS's json_schema structured
         # output that reasoning can consume the whole generation, leaving Groq to
@@ -385,7 +477,16 @@ async def run_evaluation(args: argparse.Namespace) -> dict:
             # RAGAS defaults to 16 concurrent jobs. The RPM limiter above caps
             # requests, not tokens, and 16 parallel ~1-3k-token judge calls
             # overrun Groq's 8000 TPM in seconds regardless of RPM.
-            run_config=RunConfig(max_workers=JUDGE_MAX_WORKERS),
+            run_config=RunConfig(
+                max_workers=JUDGE_MAX_WORKERS,
+                max_retries=RAGAS_JOB_MAX_RETRIES,
+                timeout=RAGAS_JOB_TIMEOUT,
+            ),
+        )
+        logger.info(
+            "Judge usage: %d tokens (budget %d), %d requests (budget %d)",
+            judge_quota.tokens_used, JUDGE_RUN_TOKEN_BUDGET,
+            judge_quota.requests_used, JUDGE_RUN_REQUEST_BUDGET,
         )
 
         metrics = {
