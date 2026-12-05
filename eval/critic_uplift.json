@@ -1,0 +1,111 @@
+{
+ "pairs": [
+  {
+   "id": "q007-strict",
+   "before": 1.0,
+   "after": 1.0,
+   "noop": false,
+   "refined_query": "\"shattered gradients\" residual connections preserve gradient correlation\""
+  },
+  {
+   "id": "q008-strict",
+   "before": 1.0,
+   "after": 1.0,
+   "noop": false,
+   "refined_query": "\"dropout\" \"overfitting\" \"small datasets\" \"deep networks\""
+  },
+  {
+   "id": "q012-strict",
+   "before": 1.0,
+   "after": 0.8333333333333334,
+   "noop": false,
+   "refined_query": "\"born\u2011again\" student model teacher comparable capacity definition"
+  },
+  {
+   "id": "q017-strict",
+   "before": 1.0,
+   "after": 1.0,
+   "noop": false,
+   "refined_query": "policy gradient methods appealing neural network function approximators advantages simplicity flexibility end-to-end variance reduction exploration"
+  },
+  {
+   "id": "q019-lax",
+   "before": 1.0,
+   "after": 1.0,
+   "noop": false,
+   "refined_query": "\"texture bias\" convolutional neural networks classification texture structure discriminative features\""
+  },
+  {
+   "id": "q021-strict",
+   "before": 1.0,
+   "after": 1.0,
+   "noop": false,
+   "refined_query": "\"Reinforcement Learning from Human Feedback\" pipeline stages policy optimization reward modeling effect on language model outputs\""
+  },
+  {
+   "id": "q026-strict",
+   "before": 1.0,
+   "after": 1.0,
+   "noop": false,
+   "refined_query": "chain-of-thought prompting benefits multi-step reasoning empirical results model size impact\""
+  },
+  {
+   "id": "x001-strict",
+   "before": 1.0,
+   "after": 1.0,
+   "noop": false,
+   "refined_query": "\"variational autoencoder\" applications generative modeling semi-supervised learning anomaly detection\""
+  },
+  {
+   "id": "x004-strict",
+   "before": 1.0,
+   "after": 0.8571428571428571,
+   "noop": false,
+   "refined_query": "mode collapse generative adversarial networks solutions LLM geometric collapse 2023 2024"
+  },
+  {
+   "id": "x007-strict",
+   "before": 1.0,
+   "after": 1.0,
+   "noop": false,
+   "refined_query": "diffusion models image generation step by step forward diffusion reverse process noise schedule sampling methods"
+  },
+  {
+   "id": "x008-strict",
+   "before": null,
+   "after": 1.0,
+   "noop": false,
+   "refined_query": "contrastive self-supervised learning recent methods BYOL SimSiam Barlow Twins VICReg 2023 2024"
+  },
+  {
+   "id": "x009-strict",
+   "before": 1.0,
+   "after": 0.7857142857142857,
+   "noop": false,
+   "refined_query": "\"dropout\" \"co\u2011adaptation\" \"implicit regularization\" \"overfitting\" site:arxiv.org 2022 2023"
+  },
+  {
+   "id": "x014-strict",
+   "before": 0.9090909090909091,
+   "after": 0.9444444444444444,
+   "noop": false,
+   "refined_query": "\"neural network quantization\" \"loss aware\" \"post\u2011training\" \"accuracy\" \"INT4\" \"INT8\""
+  },
+  {
+   "id": "x018-strict",
+   "before": 1.0,
+   "after": null,
+   "noop": false,
+   "refined_query": "Neural Architecture Search approaches reinforcement learning evolutionary continuous optimization survey 2023"
+  }
+ ],
+ "summary": {
+  "n_retries": 14,
+  "n_scored": 12,
+  "n_noop": 0,
+  "mean_delta_all": -0.04070466570466571,
+  "mean_delta_new_evidence": -0.04070466570466571,
+  "n_improved": 1,
+  "n_worse": 3
+ }
+}

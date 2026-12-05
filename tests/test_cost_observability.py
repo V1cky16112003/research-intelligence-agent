@@ -65,7 +65,9 @@ async def test_planner_node_emits_llm_calls_record():
 
 
 @pytest.mark.asyncio
-async def test_reporter_and_critic_tag_is_retry_from_state():
+async def test_reporter_and_critic_tag_is_retry_from_state(monkeypatch):
+    import agent.nodes as _n
+    monkeypatch.setattr(_n, "CRITIC_MODE", "llm")
     from agent.nodes import critic_node, reporter_node
     from agent.registry import set_gateway
     mock_gw = MagicMock()

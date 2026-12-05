@@ -835,3 +835,85 @@ async def test_executor_retry_puts_new_chunks_where_the_reporter_sees_them():
     assert result["retrieved_chunks"][0]["id"] == 99
     assert len(result["retrieved_chunks"]) == MAX_CONTEXT_CHUNKS
     assert result["_evidence_unchanged"] is False
+
+
+def _critic_state():
+    return {
+        "user_query": "What is BERT?", "draft_answer": "BERT is a language model.",
+        "retrieved_chunks": [{"content": "ctx", "title": "BERT", "arxiv_id": "1810.04805"}],
+        "sql_results": [], "retry_count": 0, "tokens_in": 0, "tokens_out": 0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_critic_empty_reply_is_retried_then_reported_degraded_not_silent_pass():
+    """gpt-oss can burn max_tokens on reasoning and return "". That used to parse as
+    PASS with no trace. Now: one bigger uncached retry, then a loud fail-open."""
+    from agent.nodes import critic_node
+    from agent.registry import set_gateway
+    mock_gw = MagicMock(critic_model="openai/gpt-oss-20b")
+    mock_gw.chat = AsyncMock(return_value={"content": "", "provider": "groq", "model": "x", "tokens_in": 1, "tokens_out": 1})
+    set_gateway(mock_gw)
+    result = await critic_node(_critic_state())
+    assert mock_gw.chat.await_count == 2
+    assert mock_gw.chat.await_args_list[0].kwargs["model"] == "openai/gpt-oss-20b"
+    assert mock_gw.chat.await_args_list[1].kwargs["max_tokens"] > mock_gw.chat.await_args_list[0].kwargs["max_tokens"]
+    assert result["critic_status"] == "empty"
+    assert result["_critic_verdict"] == "PASS"
+
+
+@pytest.mark.asyncio
+async def test_critic_empty_then_good_reply_uses_the_second_call():
+    from agent.nodes import critic_node
+    from agent.registry import set_gateway
+    good = {"content": '{"verdict": "RETRY", "reason": "r", "refined_query": "BERT pretraining"}', "provider": "groq", "tokens_in": 1, "tokens_out": 1}
+    mock_gw = MagicMock(critic_model="m")
+    mock_gw.chat = AsyncMock(side_effect=[{"content": "", "provider": "groq", "tokens_in": 1, "tokens_out": 1}, good])
+    set_gateway(mock_gw)
+    result = await critic_node(_critic_state())
+    assert result["critic_status"] == "ok" and result["critic_raw_verdict"] == "RETRY"
+
+
+@pytest.mark.asyncio
+async def test_critic_records_raw_retry_even_when_collapsed_to_pass():
+    from agent.nodes import critic_node
+    from agent.registry import set_gateway
+    mock_gw = MagicMock(critic_model="m")
+    mock_gw.chat = AsyncMock(return_value={"content": '{"verdict": "RETRY", "reason": "r", "refined_query": null}', "provider": "groq", "tokens_in": 1, "tokens_out": 1})
+    set_gateway(mock_gw)
+    result = await critic_node(_critic_state())
+    assert (result["critic_raw_verdict"], result["_critic_verdict"], result["critic_retry_suppressed"]) == ("RETRY", "PASS", True)
+
+
+@pytest.mark.asyncio
+async def test_critic_unparsable_reply_is_flagged():
+    from agent.nodes import critic_node
+    from agent.registry import set_gateway
+    mock_gw = MagicMock(critic_model="m")
+    mock_gw.chat = AsyncMock(return_value={"content": "I think it is fine", "provider": "groq", "tokens_in": 1, "tokens_out": 1})
+    set_gateway(mock_gw)
+    result = await critic_node(_critic_state())
+    assert result["critic_status"] == "unparsable" and result["_critic_verdict"] == "PASS"
+
+
+@pytest.fixture(autouse=True)
+def _llm_critic(monkeypatch):
+    import agent.nodes as n
+    monkeypatch.setattr(n, "CRITIC_MODE", "llm")
+
+
+@pytest.mark.asyncio
+async def test_deterministic_critic_default_makes_no_llm_call(monkeypatch):
+    import agent.nodes as n
+    from agent.registry import set_gateway
+    monkeypatch.setattr(n, "CRITIC_MODE", "deterministic")
+    gw = MagicMock()
+    gw.chat = AsyncMock()
+    set_gateway(gw)
+    st = _critic_state()
+    st["draft_answer"] = "BERT is a language model [5]."
+    r = await n.critic_node(st)
+    gw.chat.assert_not_called()
+    assert r["_critic_verdict"] == "RETRY" and r["refined_query"] and r["llm_calls"] == []
+    st["draft_answer"] = "BERT is a language model, and the context ctx supports it [1]."
+    assert (await n.critic_node(st))["_critic_verdict"] == "PASS"

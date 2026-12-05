@@ -9,6 +9,7 @@ Flow: START → planner → executor → reporter(draft) → critic → ┬─ R
 import inspect
 import json
 import logging
+import os
 import re
 
 logger = logging.getLogger(__name__)
@@ -111,6 +112,12 @@ def _filter_tool_args(tool_fn, args: dict) -> dict:
 # keep the authoritative summary whole, and label the cut so absent evidence is not
 # mistaken for unsupported claims.
 CRITIC_CONTEXT_CHARS = 4000
+# How much of the draft the critic sees. The reporter writes up to ~400 words (~2.5k
+# chars), so this cuts most drafts mid-sentence; see docs/critic_eval.md.
+CRITIC_DRAFT_CHARS = 800
+# "deterministic" (default): rule-based grounding check, no LLM call. "llm": the gpt-oss Critic.
+# Default chosen from docs/critic_eval.md: the LLM Critic had 29% false retries and negative uplift.
+CRITIC_MODE = os.getenv("CRITIC_MODE", "deterministic")
 
 # Rows shown per aux tool (graph_query, web_search). The graph tool already caps
 # its own result sets, but web_search is an external feed with no such guarantee,
@@ -464,6 +471,51 @@ async def reporter_node(state: dict) -> dict:
     }
 
 
+def _parse_critic(content: str | None) -> tuple[str, dict]:
+    """Return (status, verdict). status: ok | empty | unparsable | invalid.
+
+    Only "ok" carries a usable verdict; callers decide how to fail open.
+    """
+    if not (content or "").strip():
+        return "empty", {}
+    try:
+        verdict = json.loads(_extract_json(content))
+    except (json.JSONDecodeError, ValueError):
+        return "unparsable", {}
+    if not isinstance(verdict, dict):
+        return "unparsable", {}
+    v = str(verdict.get("verdict", "")).strip().upper()
+    if v not in ("PASS", "RETRY"):
+        return "invalid", {}
+    verdict["verdict"] = v
+    return "ok", verdict
+
+
+def _deterministic_critic(state: dict, chunks: list, draft: str) -> dict:
+    from agent.grounding import check
+
+    query = (state.get("user_query") or "").strip()
+    retry_count = state.get("retry_count", 0)
+    verdict, why = check(query, draft, chunks[:MAX_CONTEXT_CHUNKS])
+    refined = None
+    suppressed = False
+    if verdict == "RETRY":
+        # shortcut: rules can't write a better query; re-search on the question's own content words
+        # (differs from the original string). Retry value is unmeasured; see docs/critic_eval.md.
+        candidate = " ".join(dict.fromkeys(re.findall(r"[A-Za-z][\w-]{3,}", query)))
+        if retry_count < MAX_RETRIES and candidate and candidate != query:
+            refined, retry_count = candidate, retry_count + 1
+        else:
+            verdict, suppressed = "PASS", True
+    logger.info("critic_verdict mode=deterministic raw=%s final=%s rules=%s suppressed=%s retry_count=%d",
+                "RETRY" if why else "PASS", verdict, why, suppressed, retry_count)
+    return {
+        "critique": ", ".join(why) or "grounded", "retry_count": retry_count, "refined_query": refined,
+        "_critic_verdict": verdict, "critic_raw_verdict": "RETRY" if why else "PASS",
+        "critic_status": "ok", "critic_retry_suppressed": suppressed, "llm_calls": [],
+    }
+
+
 async def critic_node(state: dict) -> dict:
     """Evaluate draft answer against retrieved context; issue PASS or RETRY.
 
@@ -494,6 +546,9 @@ async def critic_node(state: dict) -> dict:
             "llm_calls": [],
         }
 
+    if CRITIC_MODE != "llm":
+        return _deterministic_critic(state, chunks, draft)
+
     context = _build_context(chunks, sql, sql_summary, aux)
 
     messages = [
@@ -502,7 +557,7 @@ async def critic_node(state: dict) -> dict:
             "role": "user",
             "content": (
                 f"Query: {state['user_query']}\n\n"
-                f"Draft answer:\n{draft[:800]}\n\n"
+                f"Draft answer:\n{draft[:CRITIC_DRAFT_CHARS]}\n\n"
                 # The critic used to see context[:1200] while the reporter saw all of
                 # it. On any SQL query returning more than a handful of rows that cut
                 # landed mid-array, so the critic "checked" the draft's totals against
@@ -516,17 +571,28 @@ async def critic_node(state: dict) -> dict:
     ]
 
     is_retry = state.get("retry_count", 0) > 0
-    resp = await gw.chat(messages, temperature=0.0, max_tokens=256, node="critic", is_retry=is_retry)
-    content = resp.get("content") or '{"verdict": "PASS", "reason": "proceeding", "refined_query": null}'
-
-    try:
-        verdict = json.loads(_extract_json(content))
-    except (json.JSONDecodeError, ValueError):
-        verdict = {"verdict": "PASS", "reason": "json parse failed, proceeding", "refined_query": None}
+    critic_model = getattr(gw, "critic_model", None)
+    # 512, not 256: gpt-oss spends max_tokens on hidden reasoning before the JSON,
+    # and an under-budgeted call returns empty content — which used to parse as PASS,
+    # silently turning the Critic off. One bigger, uncached retry before giving up.
+    resp = await gw.chat(messages, model=critic_model, temperature=0.0, max_tokens=512,
+                         node="critic", is_retry=is_retry)
+    status, verdict = _parse_critic(resp.get("content"))
+    if status == "empty":
+        resp = await gw.chat(messages, model=critic_model, temperature=0.0, max_tokens=1024,
+                             cache=False, node="critic", is_retry=is_retry)
+        status, verdict = _parse_critic(resp.get("content"))
+    if status != "ok":
+        # Fail open (a broken Critic must not block an answer) but loudly, and with
+        # a status the eval and dashboards can count.
+        logger.warning("Critic degraded (%s) on model %s — defaulting to PASS", status, resp.get("model"))
+        verdict = {"verdict": "PASS", "reason": f"critic {status}, proceeding", "refined_query": None}
 
     retry_count = state.get("retry_count", 0)
     new_refined_query: str | None = None
-    final_verdict = verdict.get("verdict", "PASS")
+    raw_verdict = verdict["verdict"]
+    final_verdict = raw_verdict
+    suppressed = False
 
     if final_verdict == "RETRY" and retry_count < MAX_RETRIES:
         candidate = (verdict.get("refined_query") or "").strip()
@@ -548,8 +614,16 @@ async def critic_node(state: dict) -> dict:
                 "to the original — treating as PASS"
             )
             final_verdict = "PASS"
+            suppressed = True
     else:
         logger.info("Critic PASS: %s", verdict.get("reason", ""))
+
+    # One greppable line per verdict: raw verdict, what the graph acts on, retry
+    # count, and whether a RETRY was collapsed to PASS.
+    logger.info(
+        "critic_verdict raw=%s final=%s status=%s suppressed=%s retry_count=%d model=%s",
+        raw_verdict, final_verdict, status, suppressed, retry_count, resp.get("model"),
+    )
 
     return {
         "critique": verdict.get("reason", ""),
@@ -558,5 +632,8 @@ async def critic_node(state: dict) -> dict:
         "tokens_in": state.get("tokens_in", 0) + resp.get("tokens_in", 0),
         "tokens_out": state.get("tokens_out", 0) + resp.get("tokens_out", 0),
         "_critic_verdict": final_verdict,
+        "critic_raw_verdict": raw_verdict,
+        "critic_status": status,
+        "critic_retry_suppressed": suppressed,
         "llm_calls": [_call_record(resp)],
     }

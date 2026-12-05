@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     # pinned models) is a secret change, not a code deploy. Empty = gateway default.
     groq_model: str = ""
     nim_model: str = ""
+    critic_model: str = ""  # CRITIC_MODEL; empty → LLMGateway.CRITIC_MODEL
     allowed_origins: str = "https://frontend-vert-eight-61.vercel.app,http://localhost:5173"
     # /chat is unauthenticated and each request fans out to ~8 provider calls on
     # personal API keys, so an open endpoint is a direct quota-drain amplifier.
@@ -167,6 +168,7 @@ async def lifespan(app: FastAPI):
         redis_client=redis_client,
         groq_model=settings.groq_model,
         nim_model=settings.nim_model,
+        critic_model=settings.critic_model,
     )
     set_gateway(gateway)
 
