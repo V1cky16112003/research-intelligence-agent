@@ -546,6 +546,20 @@ async def critic_node(state: dict) -> dict:
             "llm_calls": [],
         }
 
+    if state.get("plan") == []:
+        # The planner chose no tools: a follow-up ("summarize that") or an off-topic message answered
+        # from the conversation. Grounding it against the previous turn's chunks always fails, and the
+        # retry then re-retrieves on the follow-up's literal text and puts those junk chunks first
+        # (2026-12-06: every such turn retried 1-2 times; RAGAS context_precision 0.655).
+        logger.info("Critic skipped — planner chose no tools, nothing to re-retrieve")
+        return {
+            "critique": "no retrieval planned for this turn; retry cannot add evidence",
+            "retry_count": state.get("retry_count", 0),
+            "refined_query": None,
+            "_critic_verdict": "PASS",
+            "llm_calls": [],
+        }
+
     if CRITIC_MODE != "llm":
         return _deterministic_critic(state, chunks, draft)
 

@@ -917,3 +917,21 @@ async def test_deterministic_critic_default_makes_no_llm_call(monkeypatch):
     assert r["_critic_verdict"] == "RETRY" and r["refined_query"] and r["llm_calls"] == []
     st["draft_answer"] = "BERT is a language model, and the context ctx supports it [1]."
     assert (await n.critic_node(st))["_critic_verdict"] == "PASS"
+
+
+@pytest.mark.asyncio
+async def test_critic_passes_without_retrying_when_the_planner_chose_no_tools():
+    """A follow-up answered from history must not be retried: the retry re-retrieves on the literal
+    follow-up text ("summarize that") and puts junk chunks first."""
+    from agent.nodes import critic_node
+    from agent.registry import set_gateway
+
+    set_gateway(MagicMock())
+    state = {
+        "user_query": "Summarize that in one sentence.", "plan": [], "retry_count": 0,
+        "draft_answer": "ViT splits an image into patches and feeds them to a transformer. 12345 is invented.",
+        "retrieved_chunks": [{"id": 1, "title": "t", "content": "unrelated text about something else entirely"}],
+        "tokens_in": 0, "tokens_out": 0,
+    }
+    result = await critic_node(state)
+    assert result["_critic_verdict"] == "PASS" and result["refined_query"] is None

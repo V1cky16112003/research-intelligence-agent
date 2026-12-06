@@ -48,6 +48,7 @@ async def rag_retrieval_tool(query: str, categories: str | None = None) -> str:
                 query_text=query,
                 k=MAX_CONTEXT_CHUNKS,
                 categories=category_list,
+                candidate_multiplier=6,  # 2 left the ViT paper out of the top 8 for its own question; 6 lifts it to 4th (2026-12-06)
             )
 
         return json.dumps({
