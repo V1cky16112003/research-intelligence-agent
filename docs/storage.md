@@ -202,7 +202,7 @@ was redone at 7,500 per year.
 
 | Object | Size |
 | --- | --- |
-| Database total | **372.3 MB** (82,655 papers, 82,655 chunks, no HNSW) |
+| Database total | **372.3 MB** at reload (82,655 papers, 82,655 chunks, no HNSW); 373.5 MB after the first nightly run, below |
 | `papers` (heap + TOAST + indexes) | 295.4 MB |
 | `chunks` | 54.7 MB (733 bytes per row) |
 | LangGraph checkpoints | 11 MB at reload; the nightly job now prunes threads older than 7 days |
@@ -213,3 +213,13 @@ ceiling is 27.7 MB, to the 512 MB cap 139.7 MB. That is room for roughly 6,000 m
 papers, so keep `CORPUS_PAPER_BUDGET` at 85,000 and do not raise the per-year quota
 without dropping the stored `search_tsv` column (an expression GIN index would cut
 about 1.4 KB per paper, at the cost of changing the search SQL).
+
+**After the first manual nightly run (2026-12-05, Actions run 47510314468):** the
+database measured **373.5 MB** at 82,692 papers, so headroom to the 400 MB ceiling is
+26.5 MB. The run fetched 0 new papers (arXiv had none in the window), so it exercised
+the retention step and not eviction: it pruned 8,030 `checkpoint_writes`, 2,602
+`checkpoint_blobs`, 1,049 `checkpoints` and 52 `query_audit_log` rows. Largest tables
+afterwards: `papers` 295.6 MB, `chunks` 54.7 MB, `checkpoint_writes` 6.2 MB. The
+file size did not drop after the prune, because deleted rows are reused rather than
+returned to the OS. The graph step logged 159,291 nodes and 374,641 relationships in
+Neo4j against the 190,000 / 380,000 write caps in `graph_sync`.
