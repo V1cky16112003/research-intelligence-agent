@@ -38,3 +38,23 @@ def test_chat_stream_emits_status_then_answer(monkeypatch):
     assert events[0][1]["message"] == "Planned: sql_analytics"
     assert events[2][1]["answer"] == "## Answer"
     assert events[2][1]["session_id"]
+
+
+def test_admin_endpoints_and_docs_locked_down(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    import app.main as m
+
+    client = TestClient(m.app)
+    monkeypatch.setattr(m.settings, "admin_token", "")
+    assert client.get("/metrics").status_code == 404  # disabled when no secret is set
+    monkeypatch.setattr(m.settings, "admin_token", "s3cret")
+    assert client.get("/metrics").status_code == 401
+    assert client.get("/metrics", headers={"X-Admin-Token": "wrong"}).status_code == 401
+    assert client.get("/analytics/cost").status_code == 401
+    assert client.get("/metrics", headers={"X-Admin-Token": "s3cret"}).status_code == 200
+    for path in ("/docs", "/redoc", "/openapi.json"):
+        assert client.get(path).status_code == 404
+    r = client.get("/health")
+    assert r.headers["x-frame-options"] == "DENY"
+    assert "max-age=31536000" in r.headers["strict-transport-security"]

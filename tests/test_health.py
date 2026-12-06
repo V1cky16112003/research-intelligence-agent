@@ -46,8 +46,10 @@ def test_chat_stub():
     assert "session_id" in data
     assert "citations" in data
 
-def test_metrics():
-    response = client.get("/metrics")
+def test_metrics(monkeypatch):
+    import app.main as m
+    monkeypatch.setattr(m.settings, "admin_token", "t")
+    response = client.get("/metrics", headers={"X-Admin-Token": "t"})
     assert response.status_code == 200
     assert "total_queries" in response.json()
     assert "uptime_seconds" in response.json()
