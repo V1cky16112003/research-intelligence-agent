@@ -117,8 +117,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     needs: lint-and-test
-    # Only run on PRs and pushes to main (not on forks without secrets)
-    if: github.event_name == 'push' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
+    # PRs only (not forks, which have no secrets): main gets what the PR already scored, and
+    # re-running there costs ~30 min and a day's judge quota.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v4
 
@@ -151,6 +152,27 @@ jobs:
           DAGSHUB_REPO: ${{ secrets.DAGSHUB_REPO }}
           MLFLOW_TRACKING_URI: "https://dagshub.com/${{ secrets.DAGSHUB_REPO }}.mlflow"
           HF_HUB_DISABLE_PROGRESS_BARS: "1"
+
+  deploy-space:
+    name: Deploy to HF Space
+    runs-on: ubuntu-latest
+    needs: lint-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # Not forced: if the Space holds commits main does not, fail rather than overwrite them.
+      # Merge PRs with a merge commit so the history stays a fast-forward.
+      - name: Push main to the Space
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          test -n "$HF_TOKEN" || { echo "::error::HF_TOKEN secret is not set"; exit 1; }
+          AUTH=$(printf 'V1cky1611:%s' "$HF_TOKEN" | base64 -w0)
+          echo "::add-mask::$AUTH"
+          git -c http.extraHeader="Authorization: Basic $AUTH" push https://huggingface.co/spaces/V1cky1611/research-agent HEAD:main
 
   keep-alive:
     name: Keep HF Space Alive
