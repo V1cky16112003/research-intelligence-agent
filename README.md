@@ -72,7 +72,7 @@ Neon Postgres (pgvector, halfvec) · Neo4j AuraDB · Upstash Redis · LangGraph 
 - **Graph queries use fixed Cypher templates.** The model never writes Cypher. If Neo4j is unset, unreachable or returns nothing, the same question runs against Postgres.
 - **The Critic loop.** By default the Critic is a rule-based grounding check with no LLM call (citation range, numbers, word support, relevance; measured in [`docs/critic_eval.md`](docs/critic_eval.md)). `CRITIC_MODE=llm` swaps in an LLM judge. A failed check sends the Executor back for more evidence, up to three times. It skips the loop for SQL, graph, arXiv and web results, where re-running retrieval can't help.
 - **LLM gateway.** Groq (`qwen/qwen3.8-27b`) → NVIDIA NIM (`nvidia/nemotron-3.5-bolt-e4b`) → Gemini (`gemini-3.5-flash-lite`). A 429 fails over immediately instead of waiting out a backoff, and a circuit breaker skips a tier that is rejecting requests. Responses are cached in Upstash Redis.
-- **Observability.** Every request writes an audit row (latency, tokens, tools, chunk IDs) and every LLM call writes a cost/latency row, exposed at `GET /analytics/cost` (needs the `X-Admin-Token` header once `ADMIN_TOKEN` is set). OpenTelemetry traces export when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
+- **Observability.** Every request writes an audit row (latency, tokens, tools, chunk IDs) and every LLM call writes a cost/latency row, exposed at `GET /analytics/cost` (needs an `X-Admin-Token` header matching `ADMIN_TOKEN`; with no token configured it returns 404). OpenTelemetry traces export when `OTEL_EXPORTER_OTLP_ENDPOINT` is set.
 
 ### Tech stack
 
