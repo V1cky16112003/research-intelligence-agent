@@ -46,7 +46,10 @@ def get_model():
     if _model is None:
         from sentence_transformers import SentenceTransformer
         logger.info("Loading embedding model %s ...", EMBED_MODEL)
-        _model = SentenceTransformer(EMBED_MODEL, trust_remote_code=True)
+        import torch
+        # fp16 on a GPU is ~5x faster than fp32 and the vectors are stored as halfvec anyway; CPU stays fp32.
+        kwargs = {"torch_dtype": torch.float16} if torch.cuda.is_available() else {}
+        _model = SentenceTransformer(EMBED_MODEL, trust_remote_code=True, model_kwargs=kwargs)
         logger.info("Embedding model loaded (dim=%d)", EMBED_DIM)
     return _model
 

@@ -53,7 +53,7 @@ async def test_planner_node_emits_llm_calls_record():
         "node": "planner", "is_retry": False, "cached": False,
     })
     set_gateway(mock_gw)
-    state = {"user_query": "q", "session_id": "s1", "tokens_in": 0, "tokens_out": 0}
+    state = {"user_query": "how many papers are there", "session_id": "s1", "tokens_in": 0, "tokens_out": 0}
     result = await planner_node(state)
     assert result["llm_calls"] == [{
         "node": "planner", "provider": "groq", "model": "openai/gpt-oss-120b",
@@ -65,7 +65,9 @@ async def test_planner_node_emits_llm_calls_record():
 
 
 @pytest.mark.asyncio
-async def test_reporter_and_critic_tag_is_retry_from_state():
+async def test_reporter_and_critic_tag_is_retry_from_state(monkeypatch):
+    import agent.nodes as _n
+    monkeypatch.setattr(_n, "CRITIC_MODE", "llm")
     from agent.nodes import critic_node, reporter_node
     from agent.registry import set_gateway
     mock_gw = MagicMock()

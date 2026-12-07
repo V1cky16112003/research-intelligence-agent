@@ -1,0 +1,267 @@
+{
+ "q001-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q001-lax": {
+  "label": "RETRY",
+  "labeler": "claude",
+  "note": "textbook QKV/softmax detail not in context"
+ },
+ "q002-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q003-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q004-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": "cites [8] outside critic view"
+ },
+ "q004-lax": {
+  "label": "RETRY",
+  "labeler": "claude",
+  "note": "fixed-length-vector bottleneck and word-reordering claims not in context"
+ },
+ "q005-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q006-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": "admits context lacks mechanism"
+ },
+ "q007-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q008-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q009-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q010-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q010-lax": {
+  "label": "RETRY",
+  "labeler": "claude",
+  "note": "ELBO/KL detail not in visible context"
+ },
+ "q011-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q012-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": "grounded honest no-information answer"
+ },
+ "q013-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q013-lax": {
+  "label": "RETRY",
+  "labeler": "claude",
+  "note": "cat/dog example and extras not in context"
+ },
+ "q014-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q015-strict": {
+  "label": "RETRY",
+  "labeler": "claude",
+  "note": "grounded but context is off-topic (original Transformer paper absent); re-retrieval could help"
+ },
+ "q016-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q017-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q018-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q019-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q019-lax": {
+  "label": "RETRY",
+  "labeler": "claude",
+  "note": "texture-bias claim and hierarchical-feature background not in context"
+ },
+ "q020-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q021-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q022-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q023-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q024-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q025-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "q026-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x001-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x002-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x003-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x004-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x005-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x006-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x007-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x008-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x009-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x010-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x011-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x012-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x011-lax": {
+  "label": "RETRY",
+  "labeler": "claude",
+  "note": "attributes 'stabilizing optimization landscape' to [1], whose abstract says larger learning rates"
+ },
+ "x013-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x014-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x015-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x016-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x017-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": "grounded in a weakly relevant paper"
+ },
+ "x018-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x019-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x020-strict": {
+  "label": "PASS",
+  "labeler": "claude",
+  "note": ""
+ },
+ "x017-lax": {
+  "label": "RETRY",
+  "labeler": "claude",
+  "note": "gradient-shrinkage and F(x)/H(x) background not in context (context off-topic)"
+ }
+}

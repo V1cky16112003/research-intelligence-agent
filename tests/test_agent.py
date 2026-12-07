@@ -19,7 +19,7 @@ async def test_planner_creates_plan():
         "tokens_out": 30,
     })
     set_gateway(mock_gw)
-    state = {"user_query": "Tell me about transformers", "session_id": "s1",
+    state = {"user_query": "Who are the co-authors of Yoshua Bengio?", "session_id": "s1",
              "tokens_in": 0, "tokens_out": 0}
     result = await planner_node(state)
     assert len(result["plan"]) == 1
@@ -39,7 +39,7 @@ async def test_planner_handles_bad_json():
         "tokens_out": 5,
     })
     set_gateway(mock_gw)
-    state = {"user_query": "test query", "session_id": "s1",
+    state = {"user_query": "how many papers are there", "session_id": "s1",
              "tokens_in": 0, "tokens_out": 0}
     result = await planner_node(state)
     # Falls back to default RAG plan
@@ -784,3 +784,154 @@ async def test_executor_new_plan_drops_previous_turn_context():
     assert result["sql_results"] == []
     assert result["retrieved_chunks"] == []
     assert result["aux_results"] == [{"tool": "graph_query", "summary": {}, "results": [{"coauthor": "X"}]}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("query", [
+    "How does multi-head attention work?",
+    "Explain contrastive learning for image representations",
+])
+async def test_planner_skips_llm_for_plain_search(query):
+    from agent.nodes import planner_node
+    from agent.registry import set_gateway
+    mock_gw = MagicMock()
+    mock_gw.chat = AsyncMock()
+    set_gateway(mock_gw)
+    result = await planner_node({"user_query": query, "session_id": "s1", "tokens_in": 0, "tokens_out": 0})
+    assert result["plan"] == [{"step": "search papers", "tool": "rag_retrieval", "args": {"query": query}}]
+    assert result["llm_calls"] == []
+    mock_gw.chat.assert_not_awaited()
+
+
+@pytest.mark.parametrize("query", [
+    "How many papers are in the corpus?",
+    "Who has Yoshua Bengio worked with?",
+    "Find the paper titled Attention Is All You Need",
+    "What does 1706.03762 propose?",
+    "latest work on diffusion models",
+])
+def test_planner_keeps_llm_for_tool_hints(query):
+    from agent.nodes import _is_plain_search
+    assert _is_plain_search({"user_query": query}) is False
+
+
+def test_planner_keeps_llm_for_followups():
+    from agent.nodes import _is_plain_search
+    assert _is_plain_search({"user_query": "explain it simply", "previous_user_query": "what is attention?"}) is False
+
+
+@pytest.mark.asyncio
+async def test_executor_retry_puts_new_chunks_where_the_reporter_sees_them():
+    """Chunks past MAX_CONTEXT_CHUNKS are never rendered, so a retry that only appended
+    new ones beyond the cap changed nothing visible. New chunks must lead."""
+    from agent.nodes import MAX_CONTEXT_CHUNKS, executor_node
+    existing = [{"id": i, "content": f"old {i}"} for i in range(MAX_CONTEXT_CHUNKS)]
+    rag_result = json.dumps({"tool": "rag_retrieval", "results": [{"id": 99, "content": "new"}]})
+    with patch("agent.tools.rag_retrieval_tool", AsyncMock(return_value=rag_result)):
+        result = await executor_node({
+            "user_query": "t", "plan": [], "current_step": 0, "tools_called": [],
+            "retrieved_chunks": existing, "sql_results": [], "refined_query": "more specific",
+        })
+    assert result["retrieved_chunks"][0]["id"] == 99
+    assert len(result["retrieved_chunks"]) == MAX_CONTEXT_CHUNKS
+    assert result["_evidence_unchanged"] is False
+
+
+def _critic_state():
+    return {
+        "user_query": "What is BERT?", "draft_answer": "BERT is a language model.",
+        "retrieved_chunks": [{"content": "ctx", "title": "BERT", "arxiv_id": "1810.04805"}],
+        "sql_results": [], "retry_count": 0, "tokens_in": 0, "tokens_out": 0,
+    }
+
+
+@pytest.mark.asyncio
+async def test_critic_empty_reply_is_retried_then_reported_degraded_not_silent_pass():
+    """gpt-oss can burn max_tokens on reasoning and return "". That used to parse as
+    PASS with no trace. Now: one bigger uncached retry, then a loud fail-open."""
+    from agent.nodes import critic_node
+    from agent.registry import set_gateway
+    mock_gw = MagicMock(critic_model="openai/gpt-oss-20b")
+    mock_gw.chat = AsyncMock(return_value={"content": "", "provider": "groq", "model": "x", "tokens_in": 1, "tokens_out": 1})
+    set_gateway(mock_gw)
+    result = await critic_node(_critic_state())
+    assert mock_gw.chat.await_count == 2
+    assert mock_gw.chat.await_args_list[0].kwargs["model"] == "openai/gpt-oss-20b"
+    assert mock_gw.chat.await_args_list[1].kwargs["max_tokens"] > mock_gw.chat.await_args_list[0].kwargs["max_tokens"]
+    assert result["critic_status"] == "empty"
+    assert result["_critic_verdict"] == "PASS"
+
+
+@pytest.mark.asyncio
+async def test_critic_empty_then_good_reply_uses_the_second_call():
+    from agent.nodes import critic_node
+    from agent.registry import set_gateway
+    good = {"content": '{"verdict": "RETRY", "reason": "r", "refined_query": "BERT pretraining"}', "provider": "groq", "tokens_in": 1, "tokens_out": 1}
+    mock_gw = MagicMock(critic_model="m")
+    mock_gw.chat = AsyncMock(side_effect=[{"content": "", "provider": "groq", "tokens_in": 1, "tokens_out": 1}, good])
+    set_gateway(mock_gw)
+    result = await critic_node(_critic_state())
+    assert result["critic_status"] == "ok" and result["critic_raw_verdict"] == "RETRY"
+
+
+@pytest.mark.asyncio
+async def test_critic_records_raw_retry_even_when_collapsed_to_pass():
+    from agent.nodes import critic_node
+    from agent.registry import set_gateway
+    mock_gw = MagicMock(critic_model="m")
+    mock_gw.chat = AsyncMock(return_value={"content": '{"verdict": "RETRY", "reason": "r", "refined_query": null}', "provider": "groq", "tokens_in": 1, "tokens_out": 1})
+    set_gateway(mock_gw)
+    result = await critic_node(_critic_state())
+    assert (result["critic_raw_verdict"], result["_critic_verdict"], result["critic_retry_suppressed"]) == ("RETRY", "PASS", True)
+
+
+@pytest.mark.asyncio
+async def test_critic_unparsable_reply_is_flagged():
+    from agent.nodes import critic_node
+    from agent.registry import set_gateway
+    mock_gw = MagicMock(critic_model="m")
+    mock_gw.chat = AsyncMock(return_value={"content": "I think it is fine", "provider": "groq", "tokens_in": 1, "tokens_out": 1})
+    set_gateway(mock_gw)
+    result = await critic_node(_critic_state())
+    assert result["critic_status"] == "unparsable" and result["_critic_verdict"] == "PASS"
+
+
+@pytest.fixture(autouse=True)
+def _llm_critic(monkeypatch):
+    import agent.nodes as n
+    monkeypatch.setattr(n, "CRITIC_MODE", "llm")
+
+
+@pytest.mark.asyncio
+async def test_deterministic_critic_default_makes_no_llm_call(monkeypatch):
+    import agent.nodes as n
+    from agent.registry import set_gateway
+    monkeypatch.setattr(n, "CRITIC_MODE", "deterministic")
+    gw = MagicMock()
+    gw.chat = AsyncMock()
+    set_gateway(gw)
+    st = _critic_state()
+    st["draft_answer"] = "BERT is a language model [5]."
+    r = await n.critic_node(st)
+    gw.chat.assert_not_called()
+    assert r["_critic_verdict"] == "RETRY" and r["refined_query"] and r["llm_calls"] == []
+    st["draft_answer"] = "BERT is a language model, and the context ctx supports it [1]."
+    assert (await n.critic_node(st))["_critic_verdict"] == "PASS"
+
+
+@pytest.mark.asyncio
+async def test_critic_passes_without_retrying_when_the_planner_chose_no_tools():
+    """A follow-up answered from history must not be retried: the retry re-retrieves on the literal
+    follow-up text ("summarize that") and puts junk chunks first."""
+    from agent.nodes import critic_node
+    from agent.registry import set_gateway
+
+    set_gateway(MagicMock())
+    state = {
+        "user_query": "Summarize that in one sentence.", "plan": [], "retry_count": 0,
+        "draft_answer": "ViT splits an image into patches and feeds them to a transformer. 12345 is invented.",
+        "retrieved_chunks": [{"id": 1, "title": "t", "content": "unrelated text about something else entirely"}],
+        "tokens_in": 0, "tokens_out": 0,
+    }
+    result = await critic_node(state)
+    assert result["_critic_verdict"] == "PASS" and result["refined_query"] is None

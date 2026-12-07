@@ -74,6 +74,6 @@ jobs:
         run: python -m ingestion.fetch_recent --hours 30 --max-mb 400
       - name: Embed the newcomers (CPU)
         run: python -m ingestion.pipeline --limit 2000 --batch-size 100
-      - name: Sync new papers into Neo4j
-        if: env.NEO4J_URI != ''
+      - name: Sync new papers into Neo4j (also the Aura keep-alive, so run it even if ingest failed)
+        if: ${{ always() && env.NEO4J_URI != '' }}
         run: python -m graph.graph_sync --since-hours 36 --limit 5000

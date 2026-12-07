@@ -58,4 +58,10 @@ class AgentState(TypedDict):
 
     # Internal control (not checkpointed as objects, kept as plain values)
     _critic_verdict: str
+    # Critic observability: the model's own verdict before the empty/identical
+    # refined_query collapse, whether the call was usable, and whether a RETRY was
+    # collapsed to PASS.
+    critic_raw_verdict: str
+    critic_status: str  # ok | empty | unparsable | invalid
+    critic_retry_suppressed: bool
     _evidence_unchanged: bool  # executor retry found no new chunks → end, keep draft

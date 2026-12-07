@@ -3,17 +3,26 @@ from __future__ import annotations
 """
 RAGAS evaluation runner.
 
-Runs the golden Q/A set through the RAG pipeline, scores with RAGAS,
-logs to MLflow, and exits non-zero if thresholds are breached.
+Runs the golden set through the real LangGraph agent (planner -> executor -> critic ->
+reporter), single-turn and multi-turn conversations alike, scores the answers with
+RAGAS, logs to MLflow, and exits non-zero if thresholds are breached.
+
+Two groups of metrics:
+  * the gate (THRESHOLDS): faithfulness, answer_relevancy, context_precision, scored on
+    each item's final answer against the contexts the agent actually used;
+  * agent metrics, reported and logged but not gated: agent_goal_accuracy (did the
+    conversation reach the goal), tool_call_accuracy (did the planner pick the right
+    tools), plus latency / retries / LLM calls per turn. topic_adherence is opt-in.
 
 Usage:
-    python -m eval.run_ragas [--golden eval/golden_set.json] [--fail-under-faithfulness 0.8]
+    python -m eval.run_ragas [--golden eval/golden_set.json] [--limit 12]
 
 CI usage (in GitHub Actions):
     python -m eval.run_ragas --ci
 """
 import argparse
 import asyncio
+import hashlib
 import json
 import logging
 import math
@@ -22,6 +31,7 @@ import sys
 import threading
 import time
 import types
+import uuid
 from collections import deque
 from pathlib import Path
 
@@ -100,6 +110,72 @@ def _rate_limit_method(obj, method_name: str, limiter: "_SlidingWindowRateLimite
     setattr(obj, method_name, _rate_limited)
 
 
+class JudgeBudgetExceeded(RuntimeError):
+    """The run has spent its judge token/request budget; stop instead of retrying into a 429."""
+
+
+class _JudgeQuota:
+    """Keeps judge traffic inside gpt-oss-120b's Groq limits: tokens per trailing minute
+    (TPM) and a hard per-run cap on tokens and requests (the daily limits, TPD/RPD).
+
+    Pre-call it reserves an estimate; post-call it swaps in the real `usage` so a
+    chronic over- or under-estimate does not drift. Thread-safe (RAGAS uses threads).
+    """
+
+    def __init__(self, tpm: int, run_tokens: int, run_requests: int) -> None:
+        self._tpm, self._run_tokens, self._run_requests = tpm, run_tokens, run_requests
+        self._lock = threading.Lock()
+        self._window: deque[list] = deque()  # [timestamp, tokens]
+        self.tokens_used = 0
+        self.requests_used = 0
+
+    def acquire(self, est_tokens: int) -> list:
+        while True:
+            with self._lock:
+                if self.tokens_used + est_tokens > self._run_tokens or self.requests_used >= self._run_requests:
+                    raise JudgeBudgetExceeded(
+                        f"judge budget spent ({self.tokens_used} tokens, {self.requests_used} requests)"
+                    )
+                now = time.monotonic()
+                while self._window and now - self._window[0][0] >= 60.0:
+                    self._window.popleft()
+                in_window = sum(t for _, t in self._window)
+                # `not self._window`: one call larger than the budget must still be able to run.
+                if not self._window or in_window + est_tokens <= self._tpm:
+                    entry = [now, est_tokens]
+                    self._window.append(entry)
+                    self.tokens_used += est_tokens
+                    self.requests_used += 1
+                    return entry
+                wait = 60.0 - (now - self._window[0][0])
+            time.sleep(max(wait, 0.05))
+
+    def settle(self, entry: list, actual_tokens: int) -> None:
+        with self._lock:
+            self.tokens_used += actual_tokens - entry[1]
+            entry[1] = actual_tokens
+
+
+def _estimate_tokens(messages) -> int:
+    chars = sum(len(str(m.get("content", ""))) for m in (messages or []))
+    return chars // 3 + JUDGE_EST_OUTPUT_TOKENS  # ~3 chars/token is deliberately pessimistic
+
+
+def _quota_limit_method(obj, method_name: str, quota: "_JudgeQuota") -> None:
+    """Patch `obj.method_name` to reserve from `quota` first and settle with the real usage."""
+    original = getattr(obj, method_name)
+
+    def _limited(*args, **kwargs):
+        entry = quota.acquire(_estimate_tokens(kwargs.get("messages")))
+        resp = original(*args, **kwargs)
+        total = getattr(getattr(resp, "usage", None), "total_tokens", None)
+        if isinstance(total, int):
+            quota.settle(entry, total)
+        return resp
+
+    setattr(obj, method_name, _limited)
+
+
 # Headroom under each free-tier RPM cap for the LLMGateway calls that generate
 # RAG answers during CI (Groq 30 RPM, NVIDIA NIM ~40 RPM free tier) — leaves
 # room for the gateway's own retry/backoff traffic without tripping 429s.
@@ -116,6 +192,24 @@ GROQ_JUDGE_MAX_RPM = 20  # under Groq's 30 RPM free tier
 GROQ_JUDGE_MAX_RETRIES = 6
 JUDGE_MAX_WORKERS = 2
 JUDGE_MAX_TOKENS = 2048
+
+# openai/gpt-oss-120b free-tier limits on Groq: 30 RPM, 1K RPD, 8K TPM, 200K TPD.
+# The RPM cap above was the only one enforced, but tokens are what bind: a 6-question
+# CI run spends roughly 10 judge calls per question, and the 8K TPM / 200K TPD caps
+# arrived first. The old default of --limit 20 projects past the daily cap, after
+# which every call 429s, the SDK retries 6x, and ragas retried each job 10x more —
+# the >30 min runs. These budgets stop *before* a cap, and fail fast when hit.
+JUDGE_TPM_BUDGET = 7_000          # of 8K TPM (headroom for the estimate being off)
+JUDGE_RUN_TOKEN_BUDGET = 180_000  # of 200K TPD: one full 12-item run per day (cache lets a failed judge pass rerun without regenerating)
+JUDGE_RUN_REQUEST_BUDGET = 500    # of 1K RPD
+# Measured, not a guess: the 2026-12-05 agent dry run (1 single + 1 multi-turn item, all
+# three RAG metrics + goal accuracy) spent 29.7K judge tokens, ~15K per item. Recalibrate
+# from the "Judge usage" line each run logs.
+JUDGE_TOKENS_PER_QUESTION = 15_000
+MAX_JUDGE_QUESTIONS = JUDGE_RUN_TOKEN_BUDGET // JUDGE_TOKENS_PER_QUESTION
+JUDGE_EST_OUTPUT_TOKENS = 600     # pre-call guess for the completion; replaced by real usage
+RAGAS_JOB_MAX_RETRIES = 2         # ragas default is 10, on top of the SDK's own retries
+RAGAS_JOB_TIMEOUT = 300
 
 # answer_relevancy's embeddings. Gemini's OpenAI-compatible endpoint serves these;
 # unlike the 5 RPM chat tier that ruled Gemini out as the *judge*, the embeddings
@@ -168,45 +262,170 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Run RAGAS evaluation over golden set")
     p.add_argument("--golden", default="eval/golden_set.json", help="Path to golden set JSON")
     p.add_argument("--ci", action="store_true", help="CI mode: exit 1 if thresholds not met")
-    p.add_argument("--limit", type=int, default=20, help="Max questions to evaluate")
+    p.add_argument("--limit", type=int, default=12, help=f"Max questions to evaluate (clamped to {MAX_JUDGE_QUESTIONS} to stay inside the judge's daily token limit)")
     p.add_argument("--judge-model", default="openai/gpt-oss-120b", help="LLM judge model for RAGAS, served by Groq (not NVIDIA NIM) — NIM's free-tier queue proved too slow/unreliable for CI. gpt-oss-120b is chosen for faithfulness (the strictest, claim-by-claim metric); it is deliberately a different Groq model from answer generation (LLMGateway.GROQ_MODEL), since Groq tracks daily token quota per model. Production no longer routes to it, so its quota is effectively dedicated to judging. 2026-12-02 spot check: it and gpt-oss-20b both scored 24/24 on easy fabricated-claim cases, so the 120b choice rests on headroom for subtle errors, not a measured gap.")
     p.add_argument("--mlflow-uri", default="", help="MLflow tracking URI (defaults to MLFLOW_TRACKING_URI env)")
     p.add_argument("--experiment-name", default="rag-quality-gate", help="MLflow experiment name")
+    p.add_argument("--only", default="", help="Comma-separated golden-set ids to run (dry runs); applied before --limit")
+    p.add_argument("--cache", default=CACHE_PATH, help="JSONL of generated agent conversations; a golden item already in it is judged again without re-running the agent")
+    p.add_argument("--no-cache", action="store_true", help="Ignore and do not write the generation cache")
+    p.add_argument("--topic-adherence", action="store_true", help="Also score topic_adherence (N+2 judge calls per conversation; off by default for the free-tier budget)")
     return p.parse_args(argv)
 
 
-async def get_rag_answer(question: str, gateway) -> dict:
-    """Run the RAG retrieval tool and get an LLM answer for a question."""
-    from agent.tools import rag_retrieval_tool
+# The reporter sees up to MAX_CONTEXT_CHUNKS (8) chunks, but context_precision costs one
+# judge call per context, so the judge sees the top 5 — the size JUDGE_TOKENS_PER_QUESTION
+# was measured on.
+EVAL_CONTEXTS = 5
+CACHE_PATH = "data/eval_agent_runs.jsonl"
+# Tool args a reference can pin down. rag_retrieval's `query` is LLM-written free text and
+# would never exact-match, so it is dropped (both sides then compare as {} and score 1.0).
+STABLE_TOOL_ARGS = {"sql_analytics": ("query_type",), "graph_query": ("query_type",)}
 
-    # Get retrieved chunks
-    tool_result_json = await rag_retrieval_tool(question)
-    tool_result = json.loads(tool_result_json)
-    chunks = tool_result.get("results", [])
 
-    # Build context from chunks
-    context_texts = [c.get("content", "") for c in chunks[:5] if c.get("content")]
+def stable_tool_calls(plan: list[dict]) -> list[dict]:
+    """Planner steps as `{name, args}` ToolCalls, normalised the way the executor does.
 
-    if not context_texts:
-        return {"answer": "No relevant context found.", "contexts": []}
+    Unknown tool names run as rag_retrieval and query_type aliases resolve to the real
+    type, so the prediction is what actually executed. Only the planner's plan is used,
+    so a critic retry (an extra rag_retrieval the executor adds on its own) is not
+    counted as a planning mistake.
+    """
+    from agent.tools import _QUERY_TYPE_ALIASES, TOOL_DISPATCH
 
-    # Generate answer using gateway
-    context_str = "\n\n".join(context_texts)
-    messages = [
-        {"role": "system", "content": "Answer the question based on the provided context. Be concise and accurate."},
-        {"role": "user", "content": f"Context:\n{context_str}\n\nQuestion: {question}"},
+    calls = []
+    for step in plan or []:
+        name = step.get("tool", "rag_retrieval")
+        args = step.get("args") or {}
+        if name not in TOOL_DISPATCH:
+            name, args = "rag_retrieval", {}
+        kept = {k: args[k] for k in STABLE_TOOL_ARGS.get(name, ()) if k in args}
+        if "query_type" in kept:
+            kept["query_type"] = _QUERY_TYPE_ALIASES.get(kept["query_type"], kept["query_type"])
+        calls.append({"name": name, "args": kept})
+    return calls
+
+
+def contexts_from_update(update: dict) -> list[str]:
+    """Judge-ready context strings from an executor update (chunks, SQL rows, graph rows)."""
+    out = [
+        f"{c.get('title', '')}: {c.get('content', '')[:600]}"
+        for c in (update.get("retrieved_chunks") or [])[:EVAL_CONTEXTS]
+        if c.get("content")
     ]
-    resp = await gateway.chat(messages, temperature=0.1, max_tokens=512, cache=False)
-    return {
-        "answer": resp.get("content", ""),
-        "contexts": context_texts,
-    }
+    if update.get("sql_results") or update.get("sql_summary"):
+        payload = {"summary": update.get("sql_summary"), "rows": (update.get("sql_results") or [])[:25]}
+        out.append("SQL: " + json.dumps(payload, default=str)[:3000])
+    for aux in update.get("aux_results") or []:
+        payload = {"summary": aux.get("summary"), "rows": (aux.get("results") or [])[:25]}
+        out.append(f"{aux.get('tool', 'tool')}: " + json.dumps(payload, default=str)[:3000])
+    return out
+
+
+async def run_conversation(item: dict, run_id: str) -> dict:
+    """Run one golden item through the agent, one turn at a time on a single session.
+
+    A fresh session per item keeps the LangGraph checkpoint (the multi-turn memory)
+    from leaking between items. A follow-up turn that plans no tools reuses the
+    previous turn's contexts, exactly as the reporter does from the checkpoint.
+    """
+    from agent.graph import stream_agent
+
+    session_id = f"eval-{run_id}-{item['id']}"
+    turns, contexts = [], []
+    for turn in item["turns"]:
+        started = time.monotonic()
+        plan, executed, result, error = [], 0, {}, None
+        try:
+            async for event in stream_agent(turn["user"], session_id):
+                if event["type"] == "node":
+                    update = event["update"]
+                    if event["node"] == "planner":
+                        plan = update.get("plan", plan)
+                    elif event["node"] == "executor":
+                        executed += 1
+                        if "retrieved_chunks" in update:
+                            contexts = contexts_from_update(update)
+                elif event["type"] == "result":
+                    result = event["data"]
+        except Exception as e:
+            error = str(e)
+            logger.warning("Agent failed on %s: %s", item["id"], e)
+        answer = (result.get("final_report") or "").strip()
+        turns.append({
+            "user": turn["user"],
+            "answer": answer if answer and not error else "Error: could not generate answer",
+            "tool_calls": stable_tool_calls(plan),
+            "contexts": list(contexts) or ["no context retrieved"],
+            "latency_s": round(time.monotonic() - started, 1),
+            "retries": max(executed - 1, 0),
+            "llm_calls": len(result.get("llm_calls") or []),
+            "provider": result.get("provider", "unknown"),
+            "error": error,
+        })
+        logger.info("  %s turn %d: %d tool call(s), %.0fs, %s", item["id"], len(turns), len(turns[-1]["tool_calls"]), turns[-1]["latency_s"], error or "ok")
+    return {"id": item["id"], "turns": turns}
+
+
+def _cache_key(item: dict) -> str:
+    return item["id"] + ":" + hashlib.sha1(json.dumps(item["turns"], sort_keys=True).encode()).hexdigest()[:12]
+
+
+def _load_cache(path: str) -> dict:
+    cache = {}
+    if path and Path(path).exists():
+        for line in Path(path).read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                row = json.loads(line)
+                cache[row["key"]] = row["convo"]
+    return cache
+
+
+async def cleanup_eval_threads(run_id: str) -> None:
+    """Delete this run's LangGraph checkpoints (thread ids `eval-<run_id>-*`) from the DB."""
+    from db.connection import get_connection
+
+    try:
+        async with get_connection() as conn:
+            for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
+                await conn.execute(f"DELETE FROM {table} WHERE thread_id LIKE %s", (f"eval-{run_id}-%",))
+    except Exception as e:  # non-fatal: the nightly retention prune removes them after 7 days
+        logger.warning("eval checkpoint cleanup skipped: %s", e)
+
+
+def build_single_turn_sample(item: dict, convo: dict):
+    """Final-turn answer scored against the final turn's contexts, using the standalone question."""
+    from ragas import SingleTurnSample
+
+    last = convo["turns"][-1]
+    return SingleTurnSample(
+        user_input=item.get("standalone_question") or item["turns"][-1]["user"],
+        response=last["answer"],
+        retrieved_contexts=last["contexts"],
+        reference=item["ground_truth"],
+    )
+
+
+def build_multi_turn_sample(item: dict, convo: dict):
+    """The whole conversation as a RAGAS MultiTurnSample for the agent metrics."""
+    from ragas import MultiTurnSample
+    from ragas.messages import AIMessage, HumanMessage, ToolCall
+
+    messages = []
+    for got in convo["turns"]:
+        messages.append(HumanMessage(content=got["user"]))
+        messages.append(AIMessage(content=got["answer"], tool_calls=[ToolCall(**c) for c in got["tool_calls"]]))
+    return MultiTurnSample(
+        user_input=messages,
+        reference=item["reference"],
+        reference_tool_calls=[ToolCall(**c) for t in item["turns"] for c in t["reference_tool_calls"]],
+        reference_topics=item.get("reference_topics", []),
+    )
 
 
 async def run_evaluation(args: argparse.Namespace) -> dict:
     """Run the full evaluation pipeline. Returns metrics dict."""
     from agent.gateway import LLMGateway
-    from agent.redis_client import create_redis_client
     from db.connection import init_pool
 
     # Load golden set
@@ -215,8 +434,18 @@ async def run_evaluation(args: argparse.Namespace) -> dict:
         logger.error("Golden set not found: %s", golden_path)
         sys.exit(1)
 
-    with open(golden_path) as f:
-        golden_set = json.load(f)[: args.limit]
+    limit = min(args.limit, MAX_JUDGE_QUESTIONS)
+    if limit < args.limit:
+        logger.warning(
+            "--limit %d exceeds the judge's daily token budget; clamped to %d questions",
+            args.limit, limit,
+        )
+    with open(golden_path, encoding="utf-8") as f:
+        golden_set = json.load(f)
+    if args.only:
+        wanted = {i.strip() for i in args.only.split(",") if i.strip()}
+        golden_set = [g for g in golden_set if g["id"] in wanted]
+    golden_set = golden_set[:limit]
 
     logger.info("Loaded %d questions from golden set", len(golden_set))
 
@@ -225,16 +454,8 @@ async def run_evaluation(args: argparse.Namespace) -> dict:
     if db_url:
         await init_pool(db_url)
 
+    # No Redis: eval answers must neither be served from nor written into the production cache.
     redis_client = None
-    redis_url = os.getenv("UPSTASH_REDIS_REST_URL", "")
-    redis_token = os.getenv("UPSTASH_REDIS_REST_TOKEN", "")
-    if redis_url and redis_token and redis_url.startswith("https://"):
-        from urllib.parse import urlparse
-        parsed = urlparse(redis_url)
-        combined = f"https://default:{redis_token}@{parsed.netloc}"
-        redis_client = await create_redis_client(combined)
-    else:
-        logger.info("Upstash not configured — running without cache")
 
     gateway = LLMGateway(
         groq_api_key=os.getenv("GROQ_API_KEY", ""),
@@ -265,31 +486,33 @@ async def run_evaluation(args: argparse.Namespace) -> dict:
     from agent.registry import set_gateway
     set_gateway(gateway)
 
-    # Collect answers + contexts
-    logger.info("Running RAG pipeline on %d questions...", len(golden_set))
-    questions, answers, contexts, ground_truths = [], [], [], []
-
+    # Generate (or reuse) one agent conversation per golden item.
+    cache = {} if args.no_cache else _load_cache(args.cache)
+    run_id = uuid.uuid4().hex[:8]
+    convos = []
+    logger.info("Running the agent on %d golden items (%d single-turn, %d multi-turn)...", len(golden_set),
+                sum(g["type"] == "single" for g in golden_set), sum(g["type"] == "multi" for g in golden_set))
     for item in golden_set:
-        q = item["question"]
-        logger.info("  Q: %s", q[:60])
-        try:
-            result = await get_rag_answer(q, gateway)
-            questions.append(q)
-            answers.append(result["answer"])
-            contexts.append(result["contexts"] if result["contexts"] else ["no context retrieved"])
-            ground_truths.append(item["ground_truth"])
-        except Exception as e:
-            logger.warning("Failed on question %s: %s", item["id"], e)
-            questions.append(q)
-            answers.append("Error: could not generate answer")
-            contexts.append(["error"])
-            ground_truths.append(item["ground_truth"])
+        key = _cache_key(item)
+        if key in cache:
+            logger.info("  %s: reusing cached conversation", item["id"])
+            convos.append(cache[key])
+            continue
+        convo = await run_conversation(item, run_id)
+        convos.append(convo)
+        if not args.no_cache and not any(t["error"] for t in convo["turns"]):
+            Path(args.cache).parent.mkdir(parents=True, exist_ok=True)
+            with open(args.cache, "a", encoding="utf-8") as f:
+                f.write(json.dumps({"key": key, "convo": convo}) + "\n")
+    await cleanup_eval_threads(run_id)
+    questions = [g["id"] for g in golden_set]
+    all_turns = [t for c in convos for t in c["turns"]]
 
     # Build RAGAS dataset
     try:
         from langchain_openai import OpenAIEmbeddings as LangchainOpenAIEmbeddings
         from openai import OpenAI
-        from ragas import EvaluationDataset, SingleTurnSample
+        from ragas import EvaluationDataset
         from ragas import evaluate as ragas_evaluate
         from ragas.embeddings.base import LangchainEmbeddingsWrapper
         from ragas.llms import llm_factory
@@ -298,16 +521,11 @@ async def run_evaluation(args: argparse.Namespace) -> dict:
         # ragas.metrics.collections gives submodules which are not callable
         from ragas.metrics import answer_relevancy, context_precision, faithfulness
 
-        samples = [
-            SingleTurnSample(
-                user_input=q,
-                response=a,
-                retrieved_contexts=c,
-                reference=g,
-            )
-            for q, a, c, g in zip(questions, answers, contexts, ground_truths)
-        ]
-        dataset = EvaluationDataset(samples=samples)
+        rag_items = [(g, c) for g, c in zip(golden_set, convos) if g.get("rag_eval", True)]
+        dataset = EvaluationDataset(samples=[build_single_turn_sample(g, c) for g, c in rag_items])
+        multi_pairs = [(g, c) for g, c in zip(golden_set, convos) if g["type"] == "multi"]
+        tool_dataset = EvaluationDataset(samples=[build_multi_turn_sample(g, c) for g, c in zip(golden_set, convos)])
+        goal_dataset = EvaluationDataset(samples=[build_multi_turn_sample(g, c) for g, c in multi_pairs])
 
         # Judge chat completions run on Groq, not NIM — NIM's free-tier queue proved
         # too slow/unreliable for CI (individual calls observed taking 30s-15min),
@@ -324,6 +542,8 @@ async def run_evaluation(args: argparse.Namespace) -> dict:
             max_retries=GROQ_JUDGE_MAX_RETRIES,
         )
         _rate_limit_method(groq_client.chat.completions, "create", groq_judge_limiter)
+        judge_quota = _JudgeQuota(JUDGE_TPM_BUDGET, JUDGE_RUN_TOKEN_BUDGET, JUDGE_RUN_REQUEST_BUDGET)
+        _quota_limit_method(groq_client.chat.completions, "create", judge_quota)
         # reasoning_effort="low" is load-bearing, not a tuning knob. gpt-oss emits
         # hidden reasoning before content, and under RAGAS's json_schema structured
         # output that reasoning can consume the whole generation, leaving Groq to
@@ -377,25 +597,69 @@ async def run_evaluation(args: argparse.Namespace) -> dict:
 
         from ragas.run_config import RunConfig
 
+        run_config = RunConfig(
+            max_workers=JUDGE_MAX_WORKERS,
+            max_retries=RAGAS_JOB_MAX_RETRIES,
+            timeout=RAGAS_JOB_TIMEOUT,
+        )
+        # RAGAS defaults to 16 concurrent jobs. The RPM limiter above caps requests, not
+        # tokens, and 16 parallel ~1-3k-token judge calls overrun Groq's 8000 TPM in
+        # seconds regardless of RPM.
         result = ragas_evaluate(
             dataset=dataset,
             metrics=[faithfulness, answer_relevancy, context_precision],
             llm=judge_llm,
             embeddings=judge_embeddings,
-            # RAGAS defaults to 16 concurrent jobs. The RPM limiter above caps
-            # requests, not tokens, and 16 parallel ~1-3k-token judge calls
-            # overrun Groq's 8000 TPM in seconds regardless of RPM.
-            run_config=RunConfig(max_workers=JUDGE_MAX_WORKERS),
+            run_config=run_config,
         )
+
+        # Agent metrics. tool_call_accuracy makes no LLM call, so it covers every item.
+        # agent_goal_accuracy (2 judge calls) and topic_adherence (N+2) are judged on the
+        # multi-turn conversations only: for a single turn they restate faithfulness and
+        # answer_relevancy, and the free-tier judge budget is the binding constraint.
+        from ragas.metrics._goal_accuracy import AgentGoalAccuracyWithReference
+        from ragas.metrics._tool_call_accuracy import ToolCallAccuracy
+
+        tool_result = ragas_evaluate(
+            dataset=tool_dataset, metrics=[ToolCallAccuracy(strict_order=False)], run_config=run_config,
+        )
+        goal_metrics = [AgentGoalAccuracyWithReference()]
+        if args.topic_adherence:
+            from ragas.metrics._topic_adherence import TopicAdherenceScore
+
+            goal_metrics.append(TopicAdherenceScore())
+        goal_result = ragas_evaluate(
+            dataset=goal_dataset, metrics=goal_metrics, llm=judge_llm, run_config=run_config,
+        )
+        logger.info(
+            "Judge usage: %d tokens (budget %d), %d requests (budget %d)",
+            judge_quota.tokens_used, JUDGE_RUN_TOKEN_BUDGET,
+            judge_quota.requests_used, JUDGE_RUN_REQUEST_BUDGET,
+        )
+
+        def per_turn_mean(key: str) -> float:
+            return sum(t[key] for t in all_turns) / len(all_turns)
 
         metrics = {
             "faithfulness": _mean(result["faithfulness"]),
             "answer_relevancy": _mean(result["answer_relevancy"]),
             "context_precision": _mean(result["context_precision"]),
             "num_questions": len(questions),
+            "num_single_turn": sum(g["type"] == "single" for g in golden_set),
+            "num_multi_turn": sum(g["type"] == "multi" for g in golden_set),
+            "agent_goal_accuracy": _mean(goal_result["agent_goal_accuracy"]),
+            "tool_call_accuracy": _mean(tool_result["tool_call_accuracy"]),
+            "agent_latency_s_per_turn": per_turn_mean("latency_s"),
+            "agent_retries_per_turn": per_turn_mean("retries"),
+            "agent_llm_calls_per_turn": per_turn_mean("llm_calls"),
         }
+        if args.topic_adherence:
+            metrics["topic_adherence"] = _mean(goal_result["topic_adherence"])
         for name in ("faithfulness", "answer_relevancy", "context_precision"):
             metrics[f"{name}_unscored"] = _unscored(result[name])
+        metrics["tool_call_accuracy_unscored"] = _unscored(tool_result["tool_call_accuracy"])
+        for name in [m.name for m in goal_metrics]:
+            metrics[f"{name}_unscored"] = _unscored(goal_result[name])
 
     except ImportError as e:
         logger.error("RAGAS import failed: %s", e)
@@ -511,4 +775,6 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
+    if sys.platform == "win32":  # psycopg's async pool needs the selector loop, not the Proactor default
+        asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
     asyncio.run(main())

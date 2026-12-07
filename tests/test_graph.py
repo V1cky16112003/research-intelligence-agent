@@ -53,9 +53,10 @@ async def test_sync_papers_to_graph_merges_nodes_and_relationships():
     count = await sync_papers_to_graph(mock_driver, papers)
 
     assert count == 1
-    # One Cypher call per paper (batched MERGE of paper+authors+categories in one query)
-    assert mock_session.run.call_count == 1
-    cypher, params = mock_session.run.call_args[0][0], mock_session.run.call_args[0][1]
+    calls = mock_session.run.call_args_list
+    # Constraints first (they create the lookup indexes MERGE needs), then one Cypher call per paper
+    assert [("CONSTRAINT" in c.args[0]) for c in calls] == [True, True, True, False]
+    cypher, params = calls[-1].args[0], calls[-1].args[1]
     assert "MERGE" in cypher
     assert params["arxiv_id"] == "1234.5678"
     assert params["authors"] == ["Ashish Vaswani", "Noam Shazeer"]
@@ -80,7 +81,7 @@ async def test_sync_papers_to_graph_skips_papers_with_no_authors_or_categories()
     count = await sync_papers_to_graph(mock_driver, papers)
 
     assert count == 1
-    mock_session.run.assert_called_once()
+    assert sum(1 for c in mock_session.run.call_args_list if len(c.args) == 2) == 1  # one paper call
 
 
 @pytest.mark.asyncio
@@ -315,3 +316,97 @@ async def test_neo4j_author_query_refuses_empty_token_list():
     with patch("graph.neo4j_client.get_driver") as get_driver:
         assert await tools._graph_query_neo4j("papers_by_author", "  ") == []
     get_driver.assert_not_called()
+
+
+# --- caps and keep-alive (Aura Free: 200k nodes / 400k relationships) ---------------------------
+
+
+def _paper(i, authors=3, cats=2):
+    return {"arxiv_id": f"x{i}", "title": "t", "authors": [f"a{i}-{k}" for k in range(authors)], "categories": ["cs.LG"] * cats}
+
+
+def test_select_within_caps_keeps_a_prefix_that_fits_the_relationship_cap():
+    from graph.graph_sync import REL_CAP, select_within_caps
+
+    papers = [_paper(i) for i in range(10)]  # 5 relationships each
+    assert select_within_caps(papers, nodes=0, rels=0) == papers
+    kept = select_within_caps(papers, nodes=0, rels=REL_CAP - 12)  # room for 2 papers (10), not 3 (15)
+    assert kept == papers[:2]
+    assert select_within_caps(papers, nodes=0, rels=REL_CAP) == []
+
+
+def test_select_within_caps_respects_the_node_cap():
+    from graph.graph_sync import NODE_CAP, select_within_caps
+
+    papers = [_paper(i) for i in range(5)]  # up to 6 new nodes each
+    assert select_within_caps(papers, nodes=NODE_CAP - 7, rels=0) == papers[:1]
+
+
+@pytest.mark.asyncio
+async def test_graph_counts_reads_node_and_relationship_totals():
+    from graph.graph_sync import graph_counts
+
+    results = iter([{"c": 159_291}, {"c": 374_641}])
+
+    async def run(_query):
+        single = AsyncMock(return_value=next(results))
+        return MagicMock(single=single)
+
+    session = MagicMock()
+    session.run = run
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    driver = MagicMock()
+    driver.session.return_value = session
+
+    assert await graph_counts(driver) == (159_291, 374_641)
+
+
+@pytest.mark.asyncio
+async def test_run_sync_at_the_cap_skips_writes_but_still_touches_neo4j():
+    """The nightly keep-alive: a full graph must not fail the job and must not hit Postgres."""
+    from unittest.mock import patch
+
+    from graph import graph_sync
+
+    with patch("graph.neo4j_client.get_driver", return_value=MagicMock()), \
+         patch.object(graph_sync, "graph_counts", AsyncMock(return_value=(100, graph_sync.REL_CAP))) as counts, \
+         patch("db.connection.init_pool", AsyncMock()) as init_pool, \
+         patch.object(graph_sync, "sync_papers_to_graph", AsyncMock()) as sync:
+        result = await graph_sync.run_sync(since_hours=36)
+
+    counts.assert_awaited_once()
+    init_pool.assert_not_awaited()
+    sync.assert_not_awaited()
+    assert result["skipped"] == "cap" and result["synced"] == 0
+
+
+@pytest.mark.asyncio
+async def test_run_sync_touches_neo4j_even_when_there_is_nothing_new():
+    from contextlib import asynccontextmanager
+    from unittest.mock import patch
+
+    from graph import graph_sync
+
+    cur = MagicMock()
+    cur.execute = AsyncMock()
+    cur.fetchall = AsyncMock(return_value=[])
+    cur.description = [("arxiv_id",), ("title",), ("authors",), ("categories",)]
+    cur.__aenter__ = AsyncMock(return_value=cur)
+    cur.__aexit__ = AsyncMock(return_value=False)
+    conn = MagicMock()
+    conn.cursor.return_value = cur
+
+    @asynccontextmanager
+    async def fake_connection():
+        yield conn
+
+    with patch("graph.neo4j_client.get_driver", return_value=MagicMock()), \
+         patch.object(graph_sync, "graph_counts", AsyncMock(return_value=(10, 10))) as counts, \
+         patch("db.connection.init_pool", AsyncMock()), \
+         patch("db.connection.get_connection", fake_connection), \
+         patch.object(graph_sync, "sync_papers_to_graph", AsyncMock(return_value=0)):
+        result = await graph_sync.run_sync(since_hours=36)
+
+    counts.assert_awaited_once()
+    assert result["synced"] == 0

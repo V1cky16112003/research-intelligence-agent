@@ -65,7 +65,7 @@ async def test_groq_and_nim_429_falls_back_to_gemini():
     gw._with_retry = mock_retry
     result = await gw.chat([{"role": "user", "content": "hi"}], cache=False)
     assert result["provider"] == "gemini"
-    assert call_order == ["groq", "groq", "nvidia_nim", "gemini"]
+    assert call_order == ["groq", "nvidia_nim", "gemini"]
 
 
 @pytest.mark.asyncio
@@ -84,7 +84,7 @@ async def test_groq_429_falls_back_to_nim():
     result = await gw.chat([{"role": "user", "content": "hi"}], cache=False)
     assert result["provider"] == "nvidia_nim"
     assert result["model"] == LLMGateway.NIM_MODEL
-    assert call_order == ["groq", "groq", "nvidia_nim"]
+    assert call_order == ["groq", "nvidia_nim"]
 
 
 @pytest.mark.asyncio
@@ -110,12 +110,15 @@ async def test_cache_hit():
     gw._with_retry.assert_not_called()
 
 
+FALLBACK = "openai/gpt-oss-20b"  # second Groq tier is opt-in; the default chain no longer has one
+
+
 @pytest.mark.asyncio
 async def test_nim_model_override():
     """nim_model constructor override is used for the NIM fallback call and result."""
     gw = LLMGateway(
         groq_api_key="fake", nvidia_api_key="fake", gemini_api_key="fake",
-        nim_model="meta/llama-3.3-70b-instruct",
+        nim_model="meta/llama-3.3-70b-instruct", groq_fallback_model=FALLBACK,
     )
 
     call_order = []
@@ -131,7 +134,7 @@ async def test_nim_model_override():
     assert result["model"] == "meta/llama-3.3-70b-instruct"
     assert call_order == [
         ("groq", LLMGateway.GROQ_MODEL),
-        ("groq", LLMGateway.GROQ_FALLBACK_MODEL),
+        ("groq", FALLBACK),
         ("nvidia_nim", "meta/llama-3.3-70b-instruct"),
     ]
 
@@ -152,7 +155,7 @@ async def test_gemini_disabled_raises_after_nim_exhausted():
     gw._with_retry = mock_retry
     with pytest.raises(GatewayExhaustedError):
         await gw.chat([{"role": "user", "content": "hi"}], cache=False)
-    assert call_order == ["groq", "groq", "nvidia_nim"]  # gemini never attempted
+    assert call_order == ["groq", "nvidia_nim"]  # gemini never attempted
 
 
 @pytest.mark.asyncio
@@ -291,7 +294,7 @@ def _status_error(code: int):
 async def test_second_groq_model_answers_before_leaving_groq():
     """A 429 on the primary Groq model retries on the second Groq model (own token quota)
     and never touches NIM or Gemini."""
-    gw = LLMGateway(groq_api_key="fake", nvidia_api_key="fake", gemini_api_key="fake")
+    gw = LLMGateway(groq_api_key="fake", nvidia_api_key="fake", gemini_api_key="fake", groq_fallback_model=FALLBACK)
     seen = []
 
     async def mock_retry(client, model, messages, temperature, max_tokens, tools, provider_name):
@@ -302,8 +305,8 @@ async def test_second_groq_model_answers_before_leaving_groq():
 
     gw._with_retry = mock_retry
     result = await gw.chat([{"role": "user", "content": "hi"}], cache=False)
-    assert (result["provider"], result["model"]) == ("groq", LLMGateway.GROQ_FALLBACK_MODEL)
-    assert seen == [LLMGateway.GROQ_MODEL, LLMGateway.GROQ_FALLBACK_MODEL]
+    assert (result["provider"], result["model"]) == ("groq", FALLBACK)
+    assert seen == [LLMGateway.GROQ_MODEL, FALLBACK]
 
 
 @pytest.mark.asyncio
@@ -340,10 +343,10 @@ async def test_circuit_opens_on_410_and_skips_dead_tier():
     gw._with_retry = mock_retry
     msg = [{"role": "user", "content": "hi"}]
     await gw.chat(msg, cache=False)
-    assert calls == ["groq", "groq", "nvidia_nim", "gemini"]
+    assert calls == ["groq", "nvidia_nim", "gemini"]
     calls.clear()
     await gw.chat(msg, cache=False)
-    assert calls == ["groq", "groq", "gemini"]  # NIM skipped
+    assert calls == ["groq", "gemini"]  # NIM skipped
 
 
 @pytest.mark.asyncio
@@ -363,10 +366,20 @@ async def test_circuit_not_tripped_by_429_and_expires(monkeypatch):
 @pytest.mark.asyncio
 async def test_all_circuits_open_still_tries_every_tier():
     """Never fail without a call: if every breaker is open, ignore them."""
-    gw = LLMGateway(groq_api_key="f", nvidia_api_key="f", gemini_api_key="f")
-    for p, m in [("groq", LLMGateway.GROQ_MODEL), ("groq", LLMGateway.GROQ_FALLBACK_MODEL),
+    gw = LLMGateway(groq_api_key="f", nvidia_api_key="f", gemini_api_key="f", groq_fallback_model=FALLBACK)
+    for p, m in [("groq", LLMGateway.GROQ_MODEL), ("groq", FALLBACK),
                  ("nvidia_nim", LLMGateway.NIM_MODEL), ("gemini", LLMGateway.GEMINI_MODEL)]:
         gw._trip_breaker(p, m, _status_error(410))
     gw._with_retry = AsyncMock(return_value=_make_response("still works"))
     result = await gw.chat([{"role": "user", "content": "hi"}], cache=False)
     assert result["content"] == "still works"
+
+
+def test_generation_chain_excludes_the_critic_model():
+    """gpt-oss-20b is the Critic's alone: not a generation fallback by default."""
+    gw = LLMGateway(groq_api_key="f", gemini_api_key="f")
+    assert LLMGateway.GROQ_FALLBACK_MODEL == ""
+    assert gw._groq_fallback_model == ""
+    assert gw.critic_model == "openai/gpt-oss-20b"
+    assert gw.critic_model != LLMGateway.GROQ_MODEL
+    assert LLMGateway(groq_api_key="f", gemini_api_key="f", critic_model="x").critic_model == "x"

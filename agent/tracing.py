@@ -81,6 +81,9 @@ def traced_node(name: str, fn):
                     span.set_attribute("agent.plan", [s.get("tool", "?") for s in update["plan"]])
                 if "_critic_verdict" in update:
                     span.set_attribute("agent.critic_verdict", update["_critic_verdict"])
+                    for key in ("critic_raw_verdict", "critic_status", "critic_retry_suppressed"):
+                        if key in update:
+                            span.set_attribute(f"agent.{key}", update[key])
                 # llm_calls is an accumulator; a node's update holds only its own calls.
                 new_calls = update.get("llm_calls") or []
                 span.set_attribute("llm.calls", len(new_calls))

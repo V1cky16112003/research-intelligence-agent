@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import hmac
 import json
 import logging
 import sys
@@ -9,7 +10,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, Query, Request
+from fastapi import Depends, FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
@@ -45,6 +46,7 @@ class Settings(BaseSettings):
     # pinned models) is a secret change, not a code deploy. Empty = gateway default.
     groq_model: str = ""
     nim_model: str = ""
+    critic_model: str = ""  # CRITIC_MODEL; empty → LLMGateway.CRITIC_MODEL
     allowed_origins: str = "https://frontend-vert-eight-61.vercel.app,http://localhost:5173"
     # /chat is unauthenticated and each request fans out to ~8 provider calls on
     # personal API keys, so an open endpoint is a direct quota-drain amplifier.
@@ -67,6 +69,9 @@ class Settings(BaseSettings):
     user_daily_query_limit: int = 100
     # "json" for one JSON object per log line (what log search wants), "text" for local dev.
     log_format: str = "json"
+    # Shared secret for /metrics and /analytics/cost (X-Admin-Token header). Empty = those
+    # endpoints are disabled (404), so a missing secret fails closed.
+    admin_token: str = ""
 
     def get_allowed_origins(self) -> list[str]:
         return [o.strip() for o in self.allowed_origins.split(",") if o.strip()] or ["*"]
@@ -167,6 +172,7 @@ async def lifespan(app: FastAPI):
         redis_client=redis_client,
         groq_model=settings.groq_model,
         nim_model=settings.nim_model,
+        critic_model=settings.critic_model,
     )
     set_gateway(gateway)
 
@@ -208,12 +214,14 @@ async def lifespan(app: FastAPI):
         await close_driver()
 
 
-app = FastAPI(title="Research Intelligence Agent", version="1.0.0", lifespan=lifespan)
+# Interactive docs and the OpenAPI schema publish the full route map; off in production.
+app = FastAPI(title="Research Intelligence Agent", version="1.0.0", lifespan=lifespan,
+              docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.get_allowed_origins(),
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
     expose_headers=["X-Request-ID", "Retry-After"],
 )
 
@@ -231,6 +239,8 @@ async def request_context(request: Request, call_next):
     response.headers["X-Request-ID"] = rid
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
     return response
 
 
@@ -631,12 +641,20 @@ async def chat_stream(req: ChatRequest, request: Request):
     )
 
 
-@app.get("/metrics")
+def require_admin(request: Request) -> None:
+    if not settings.admin_token:
+        raise HTTPException(status_code=404)
+    supplied = request.headers.get("x-admin-token", "")
+    if not hmac.compare_digest(supplied.encode(), settings.admin_token.encode()):
+        raise HTTPException(status_code=401, headers={"WWW-Authenticate": "X-Admin-Token"})
+
+
+@app.get("/metrics", dependencies=[Depends(require_admin)])
 async def metrics():
     return {"total_queries": _query_counter, "uptime_seconds": time.time() - START_TIME}
 
 
-@app.get("/analytics/cost")
+@app.get("/analytics/cost", dependencies=[Depends(require_admin)])
 async def analytics_cost(days: int = Query(default=30, ge=1, le=3650)):
     """Cost/latency dashboard data: per-node/provider/day aggregates plus retry
     overhead as its own line item. Backed by the llm_cost_latency and

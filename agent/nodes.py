@@ -9,45 +9,29 @@ Flow: START → planner → executor → reporter(draft) → critic → ┬─ R
 import inspect
 import json
 import logging
+import os
 import re
 
 logger = logging.getLogger(__name__)
 
 MAX_RETRIES = 3
+MAX_CONTEXT_CHUNKS = 8  # what the reporter and critic actually see; also the retrieval k
 
 # System prompts — keep them tight
-PLANNER_SYSTEM = """You are a research planning assistant. Given a user query, create a plan to answer it using available tools.
+PLANNER_SYSTEM = """You plan tool calls for a research assistant over an ArXiv ML paper corpus.
 
-Available tools:
-- rag_retrieval: Search ArXiv ML paper corpus semantically. Use for questions about paper content, methods, findings.
-- sql_analytics: Run analytics over the papers database. Every result carries a "summary" with the totals already computed — use those numbers, never add up the rows yourself.
-  query_type options:
-    - corpus_stats: total papers, chunks, authors, categories and the corpus date range — use for "how many papers are there", "how big is the corpus", "what does the corpus cover". Takes no filters.
-    - papers_by_category: paper counts per ArXiv category, largest first — use for "which categories", "how many cs.LG papers". Optional "year" and "limit".
-    - papers_by_year: publication counts per year — use for "papers per year", "how many were published in 2015". Optional "category".
-    - papers_by_month: monthly publication counts — use for month-level publication trends. Optional "category" and "year".
-    - top_authors: most prolific authors — use for "who publishes most". Optional "category" and "limit".
-    - query_volume: recent daily user query volume from the audit log — use for "how many questions/queries have been asked"
-    - provider_latency: LLM provider p95 latency stats — use for "how fast/slow does the system respond"
-    - experiments: RAGAS eval metrics summary (faithfulness, relevancy) — use for "how well does the system perform", evaluation quality
-    - cost_by_node: $ cost and latency per agent node (planner/executor/critic/reporter) per day — use for "how much does this cost", "which node is slow/expensive"
-    - retry_overhead: cost/latency caused by Critic-triggered retries vs the happy path — use for "how much do retries cost"
-- arxiv_search: Look up any paper on arXiv by title words, keywords or arXiv ID (live API, keyword match). The corpus is a sample, so use this when the user names a specific paper, when rag_retrieval is likely to miss it, or for the very newest papers on a topic.
-- web_search: Search the web for recent or out-of-corpus information.
-- graph_query: Answer relational questions via the co-authorship/category knowledge graph.
-  query_type options (pass "value" arg with the author name or category code):
-    - papers_by_author: other papers by a given author — use for "what else has X published"
-    - coauthors: an author's co-authors — use for "who has X worked with", "collaborators of X"
-    - papers_by_category: papers in a given category (e.g. "cs.LG") — use for "what papers are in category X", "papers about subfield X" when the user names a category code, not when they describe a topic (use rag_retrieval for topic descriptions)
+Tools:
+- rag_retrieval {query}: semantic search over paper content, methods, findings.
+- sql_analytics {query_type, category?, year?, limit?}: corpus analytics; results carry a pre-computed "summary" with the totals. query_type:
+  corpus_stats (total papers/chunks/authors/categories, date range; no filters), papers_by_category, papers_by_year, papers_by_month, top_authors (most prolific), query_volume (user questions asked), provider_latency (LLM p95 latency), experiments (RAGAS metrics), cost_by_node ($/latency per agent node), retry_overhead (cost of critic retries).
+- arxiv_search {query}: live arXiv lookup by title words, keywords or arXiv ID. The corpus is a sample, so use it when the user names a specific paper or wants the newest papers.
+- web_search {query}: recent or out-of-corpus information.
+- graph_query {query_type, value}: relational questions. query_type: papers_by_author (what else has X published; value=author name), coauthors (X's collaborators; value=author name), papers_by_category (value=category code like "cs.LG"; not for topic descriptions, use rag_retrieval).
 
-Respond with a JSON array of steps:
-[{"step": "description", "tool": "tool_name", "args": {"arg": "value"}}]
+Respond with a JSON array: [{"step": "description", "tool": "tool_name", "args": {"arg": "value"}}]
+Use only the argument names listed. 1-2 steps for simple queries, at most 3. Emit only steps that fetch data (a later stage writes the answer): no "synthesize" step, and never a rag_retrieval step with empty args.
 
-Only use argument names listed above for each tool — do not invent extra ones.
-
-For simple queries, 1-2 steps. For complex ones, up to 3 steps. Emit only steps that actually fetch data: a separate report-writing stage already synthesizes the final answer, so do NOT append a trailing "synthesize"/"summarize" step. In particular, never add a rag_retrieval step with empty args — for a pure statistics question a single sql_analytics step is the whole plan.
-
-If the current query is a follow-up to the previous question shown below (uses a pronoun like "that"/"it", or asks to elaborate, clarify, rephrase, or summarize the prior answer) and answering it needs no new information, respond with an empty plan: []. Do NOT search for words in the follow-up itself (e.g. do not treat "summarize that" as a query about summarization) — the already-retrieved context from the previous turn is reused automatically when the plan is empty."""
+If the query is a follow-up to the previous question shown (pronoun like "that"/"it", or asks to elaborate, clarify, rephrase or summarize the prior answer) and needs no new information, respond with []. Do not search for words in the follow-up itself; the earlier context is reused automatically."""
 
 CRITIC_SYSTEM = """You are a research quality critic. Review the draft answer against the retrieved context.
 Rate the answer and decide: PASS or RETRY.
@@ -128,6 +112,12 @@ def _filter_tool_args(tool_fn, args: dict) -> dict:
 # keep the authoritative summary whole, and label the cut so absent evidence is not
 # mistaken for unsupported claims.
 CRITIC_CONTEXT_CHARS = 4000
+# How much of the draft the critic sees. The reporter writes up to ~400 words (~2.5k
+# chars), so this cuts most drafts mid-sentence; see docs/critic_eval.md.
+CRITIC_DRAFT_CHARS = 800
+# "deterministic" (default): rule-based grounding check, no LLM call. "llm": the gpt-oss Critic.
+# Default chosen from docs/critic_eval.md: the LLM Critic had 29% false retries and negative uplift.
+CRITIC_MODE = os.getenv("CRITIC_MODE", "deterministic")
 
 # Rows shown per aux tool (graph_query, web_search). The graph tool already caps
 # its own result sets, but web_search is an external feed with no such guarantee,
@@ -175,7 +165,7 @@ def _build_context(
 ) -> str:
     """Build a formatted context string from every tool's output."""
     parts = []
-    for i, chunk in enumerate(chunks[:8]):
+    for i, chunk in enumerate(chunks[:MAX_CONTEXT_CHUNKS]):
         title = chunk.get("title", "Unknown")
         arxiv_id = chunk.get("arxiv_id", "")
         content = chunk.get("content", "")[:600]
@@ -217,8 +207,38 @@ def _build_context(
 # Node implementations
 # ---------------------------------------------------------------------------
 
+# Queries that can only be a plain semantic search skip the planner LLM call (~1.1k
+# input tokens, one serial round trip). Anything hinting at SQL analytics, the graph,
+# a named paper, fresh/web info or a multi-part question still goes to the LLM.
+# shortcut: keyword heuristic, errs toward the LLM; tune from llm_call_log if too many/few.
+_NEEDS_PLANNER = re.compile(
+    r"\b(?:how\s+(?:many|much|fast|slow)|count|total|number\s+of|statistics?|stats|per\s+(?:year|month|category)"
+    r"|trends?|corpus|dataset|top\s+\d*\s*authors?|most\s+(?:prolific|papers|cited)|authors?|co-?authors?|collaborat\w*"
+    r"|who\s+(?:has|wrote|published|worked)|published\s+by|written\s+by|else\s+has|categor(?:y|ies)|cs\.[a-z]{2}"
+    r"|latency|cost|retr(?:y|ies)|query\s+volume|ragas|faithfulness|arxiv|titled?|latest|newest|recent|today"
+    r"|this\s+(?:week|month|year)|news|web|google|online|compare|versus|vs)\b"
+    r"|\"[^\"]+\"|\d{4}\.\d{4,5}",
+    re.IGNORECASE,
+)
+
+
+def _is_plain_search(state: dict) -> bool:
+    # A follow-up may need the empty plan, which only the LLM can recognise.
+    if state.get("previous_user_query"):
+        return False
+    return not _NEEDS_PLANNER.search(state.get("user_query", ""))
+
+
 async def planner_node(state: dict) -> dict:
     """Decompose user query into a tool-execution plan."""
+    if _is_plain_search(state):
+        logger.info("Planner skipped — plain semantic search")
+        return {
+            "plan": [{"step": "search papers", "tool": "rag_retrieval", "args": {"query": state["user_query"]}}],
+            "current_step": 0,
+            "llm_calls": [],
+        }
+
     from agent.registry import get_gateway
     gw = get_gateway()
 
@@ -301,19 +321,16 @@ async def executor_node(state: dict) -> dict:
             logger.warning("Retry retrieval failed: %s", e)
             result = {"results": [], "error": str(e)}
 
-        # Merge new chunks into existing ones, deduped by chunk id, cap at 10
-        new_chunks = result.get("results", [])
-        before_ids = {c.get("id") for c in retrieved_chunks if c.get("id")}
-        existing_ids = set(before_ids)
-        for chunk in new_chunks:
-            if chunk.get("id") not in existing_ids:
-                retrieved_chunks.append(chunk)
-                existing_ids.add(chunk.get("id"))
-        retrieved_chunks = retrieved_chunks[:10]
-        # If nothing new survived the dedupe and the cap, the reporter would redraft
-        # from byte-identical context and the critic would re-judge it — ~20s of LLM
-        # time that cannot change the answer. The graph ends on this flag instead.
-        evidence_unchanged = {c.get("id") for c in retrieved_chunks} <= before_ids
+        # Merge: chunks the refined query found that are new go first (they are the
+        # point of the retry), then the existing ones, capped at what the reporter sees.
+        # The old append-then-cap-at-10 put new chunks at positions 9-10, which
+        # _build_context (chunks[:8]) never showed, so the reporter redrafted from
+        # identical context and the critic re-judged it.
+        visible_before = {c.get("id") for c in retrieved_chunks[:MAX_CONTEXT_CHUNKS]}
+        known_ids = {c.get("id") for c in retrieved_chunks}
+        fresh = [c for c in result.get("results", []) if c.get("id") not in known_ids]
+        retrieved_chunks = (fresh + retrieved_chunks)[:MAX_CONTEXT_CHUNKS]
+        evidence_unchanged = {c.get("id") for c in retrieved_chunks} <= visible_before
 
         tools_called.append("rag_retrieval")
         tool_results_acc.append({"step": "retry", "tool": "rag_retrieval", "result": result})
@@ -431,7 +448,7 @@ async def reporter_node(state: dict) -> dict:
     # Build citations from retrieved chunks
     citations = []
     seen: set[str] = set()
-    for chunk in chunks[:8]:
+    for chunk in chunks[:MAX_CONTEXT_CHUNKS]:
         arxiv_id = chunk.get("arxiv_id", "")
         if arxiv_id and arxiv_id not in seen:
             seen.add(arxiv_id)
@@ -447,9 +464,55 @@ async def reporter_node(state: dict) -> dict:
         "final_report": answer,    # served if critic PASSes
         "citations": citations,
         "previous_user_query": state.get("user_query"),  # for next turn's planner
+        "llm_provider": resp.get("provider"),
         "tokens_in": state.get("tokens_in", 0) + resp.get("tokens_in", 0),
         "tokens_out": state.get("tokens_out", 0) + resp.get("tokens_out", 0),
         "llm_calls": [_call_record(resp)],
+    }
+
+
+def _parse_critic(content: str | None) -> tuple[str, dict]:
+    """Return (status, verdict). status: ok | empty | unparsable | invalid.
+
+    Only "ok" carries a usable verdict; callers decide how to fail open.
+    """
+    if not (content or "").strip():
+        return "empty", {}
+    try:
+        verdict = json.loads(_extract_json(content))
+    except (json.JSONDecodeError, ValueError):
+        return "unparsable", {}
+    if not isinstance(verdict, dict):
+        return "unparsable", {}
+    v = str(verdict.get("verdict", "")).strip().upper()
+    if v not in ("PASS", "RETRY"):
+        return "invalid", {}
+    verdict["verdict"] = v
+    return "ok", verdict
+
+
+def _deterministic_critic(state: dict, chunks: list, draft: str) -> dict:
+    from agent.grounding import check
+
+    query = (state.get("user_query") or "").strip()
+    retry_count = state.get("retry_count", 0)
+    verdict, why = check(query, draft, chunks[:MAX_CONTEXT_CHUNKS])
+    refined = None
+    suppressed = False
+    if verdict == "RETRY":
+        # shortcut: rules can't write a better query; re-search on the question's own content words
+        # (differs from the original string). Retry value is unmeasured; see docs/critic_eval.md.
+        candidate = " ".join(dict.fromkeys(re.findall(r"[A-Za-z][\w-]{3,}", query)))
+        if retry_count < MAX_RETRIES and candidate and candidate != query:
+            refined, retry_count = candidate, retry_count + 1
+        else:
+            verdict, suppressed = "PASS", True
+    logger.info("critic_verdict mode=deterministic raw=%s final=%s rules=%s suppressed=%s retry_count=%d",
+                "RETRY" if why else "PASS", verdict, why, suppressed, retry_count)
+    return {
+        "critique": ", ".join(why) or "grounded", "retry_count": retry_count, "refined_query": refined,
+        "_critic_verdict": verdict, "critic_raw_verdict": "RETRY" if why else "PASS",
+        "critic_status": "ok", "critic_retry_suppressed": suppressed, "llm_calls": [],
     }
 
 
@@ -483,6 +546,23 @@ async def critic_node(state: dict) -> dict:
             "llm_calls": [],
         }
 
+    if state.get("plan") == []:
+        # The planner chose no tools: a follow-up ("summarize that") or an off-topic message answered
+        # from the conversation. Grounding it against the previous turn's chunks always fails, and the
+        # retry then re-retrieves on the follow-up's literal text and puts those junk chunks first
+        # (2026-12-06: every such turn retried 1-2 times; RAGAS context_precision 0.655).
+        logger.info("Critic skipped — planner chose no tools, nothing to re-retrieve")
+        return {
+            "critique": "no retrieval planned for this turn; retry cannot add evidence",
+            "retry_count": state.get("retry_count", 0),
+            "refined_query": None,
+            "_critic_verdict": "PASS",
+            "llm_calls": [],
+        }
+
+    if CRITIC_MODE != "llm":
+        return _deterministic_critic(state, chunks, draft)
+
     context = _build_context(chunks, sql, sql_summary, aux)
 
     messages = [
@@ -491,7 +571,7 @@ async def critic_node(state: dict) -> dict:
             "role": "user",
             "content": (
                 f"Query: {state['user_query']}\n\n"
-                f"Draft answer:\n{draft[:800]}\n\n"
+                f"Draft answer:\n{draft[:CRITIC_DRAFT_CHARS]}\n\n"
                 # The critic used to see context[:1200] while the reporter saw all of
                 # it. On any SQL query returning more than a handful of rows that cut
                 # landed mid-array, so the critic "checked" the draft's totals against
@@ -505,17 +585,28 @@ async def critic_node(state: dict) -> dict:
     ]
 
     is_retry = state.get("retry_count", 0) > 0
-    resp = await gw.chat(messages, temperature=0.0, max_tokens=256, node="critic", is_retry=is_retry)
-    content = resp.get("content") or '{"verdict": "PASS", "reason": "proceeding", "refined_query": null}'
-
-    try:
-        verdict = json.loads(_extract_json(content))
-    except (json.JSONDecodeError, ValueError):
-        verdict = {"verdict": "PASS", "reason": "json parse failed, proceeding", "refined_query": None}
+    critic_model = getattr(gw, "critic_model", None)
+    # 512, not 256: gpt-oss spends max_tokens on hidden reasoning before the JSON,
+    # and an under-budgeted call returns empty content — which used to parse as PASS,
+    # silently turning the Critic off. One bigger, uncached retry before giving up.
+    resp = await gw.chat(messages, model=critic_model, temperature=0.0, max_tokens=512,
+                         node="critic", is_retry=is_retry)
+    status, verdict = _parse_critic(resp.get("content"))
+    if status == "empty":
+        resp = await gw.chat(messages, model=critic_model, temperature=0.0, max_tokens=1024,
+                             cache=False, node="critic", is_retry=is_retry)
+        status, verdict = _parse_critic(resp.get("content"))
+    if status != "ok":
+        # Fail open (a broken Critic must not block an answer) but loudly, and with
+        # a status the eval and dashboards can count.
+        logger.warning("Critic degraded (%s) on model %s — defaulting to PASS", status, resp.get("model"))
+        verdict = {"verdict": "PASS", "reason": f"critic {status}, proceeding", "refined_query": None}
 
     retry_count = state.get("retry_count", 0)
     new_refined_query: str | None = None
-    final_verdict = verdict.get("verdict", "PASS")
+    raw_verdict = verdict["verdict"]
+    final_verdict = raw_verdict
+    suppressed = False
 
     if final_verdict == "RETRY" and retry_count < MAX_RETRIES:
         candidate = (verdict.get("refined_query") or "").strip()
@@ -537,8 +628,16 @@ async def critic_node(state: dict) -> dict:
                 "to the original — treating as PASS"
             )
             final_verdict = "PASS"
+            suppressed = True
     else:
         logger.info("Critic PASS: %s", verdict.get("reason", ""))
+
+    # One greppable line per verdict: raw verdict, what the graph acts on, retry
+    # count, and whether a RETRY was collapsed to PASS.
+    logger.info(
+        "critic_verdict raw=%s final=%s status=%s suppressed=%s retry_count=%d model=%s",
+        raw_verdict, final_verdict, status, suppressed, retry_count, resp.get("model"),
+    )
 
     return {
         "critique": verdict.get("reason", ""),
@@ -547,5 +646,8 @@ async def critic_node(state: dict) -> dict:
         "tokens_in": state.get("tokens_in", 0) + resp.get("tokens_in", 0),
         "tokens_out": state.get("tokens_out", 0) + resp.get("tokens_out", 0),
         "_critic_verdict": final_verdict,
+        "critic_raw_verdict": raw_verdict,
+        "critic_status": status,
+        "critic_retry_suppressed": suppressed,
         "llm_calls": [_call_record(resp)],
     }

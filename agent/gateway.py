@@ -71,13 +71,15 @@ class LLMGateway:
     # stretches ~8x further. Checked: its `content` is clean JSON, no <think> blocks
     # (the old qwen3.6-27b problem). gpt-oss-120b/20b remain reachable as overrides.
     GROQ_MODEL = "qwen/qwen3.8-27b"
-    # Groq meters tokens per model, so a 429 on the primary doesn't imply one here:
-    # retrying on a second Groq model keeps the call on the fastest provider instead of
-    # dropping to NIM (~1-2s) or Gemini. gpt-oss-20b is the lightest other chat model
-    # Groq serves (benchmark: 0.4-0.6s, valid tool calls). It also backs the RAGAS
-    # judge, so under heavy CI load the two share its quota — acceptable: it's only
-    # reached after the primary 429s.
-    GROQ_FALLBACK_MODEL = "openai/gpt-oss-20b"
+    # Optional second Groq tier (own token quota), OFF by default. gpt-oss-20b used
+    # to sit here; it now belongs to the Critic alone (CRITIC_MODEL below) so the
+    # Critic is a different family from the qwen generator and keeps its own quota.
+    # Set groq_fallback_model to a model name to re-enable a second Groq tier.
+    GROQ_FALLBACK_MODEL = ""
+    # The Critic runs on a different model family than the Planner/Reporter (qwen),
+    # so it never grades its own family's output. reasoning_effort="low" is applied
+    # automatically by the GPT_OSS_PREFIX guard in _call_provider.
+    CRITIC_MODEL = "openai/gpt-oss-20b"
     # Circuit breaker: HTTP statuses meaning the tier won't recover by retrying
     # (retired model, bad key) are skipped for 10 min; 5xx exhaustion for 30s.
     BREAKER_GONE_STATUSES = (401, 403, 404, 410)
@@ -114,6 +116,7 @@ class LLMGateway:
         enable_gemini: bool = True,
         groq_model: str = "",
         groq_fallback_model: str | None = None,
+        critic_model: str = "",
     ) -> None:
         self._groq = AsyncOpenAI(
             api_key=groq_api_key,
@@ -133,6 +136,7 @@ class LLMGateway:
         # None → class default; "" disables the second Groq tier.
         self._groq_fallback_model = self.GROQ_FALLBACK_MODEL if groq_fallback_model is None else groq_fallback_model
         self._enable_gemini = enable_gemini
+        self.critic_model = critic_model or self.CRITIC_MODEL
         self._open_until: dict[tuple[str, str], float] = {}  # (provider, model) → monotonic deadline
 
     async def chat(

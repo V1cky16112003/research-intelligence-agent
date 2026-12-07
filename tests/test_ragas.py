@@ -25,17 +25,86 @@ from eval.run_ragas import (
 )
 
 
-def test_golden_set_loads():
-    """Golden set file exists and has 26 valid questions (20 classic + 6 post-2021 for corpus v2)."""
-    path = Path("eval/golden_set.json")
-    assert path.exists(), "eval/golden_set.json not found"
-    with open(path) as f:
-        data = json.load(f)
-    assert len(data) == 26
-    for item in data:
-        assert "question" in item
-        assert "ground_truth" in item
-        assert "id" in item
+def _golden():
+    with open(Path("eval/golden_set.json"), encoding="utf-8") as f:
+        return json.load(f)
+
+
+def test_golden_set_is_20_items_half_single_half_multi_turn():
+    data = _golden()
+    assert len(data) == 20
+    assert len({g["id"] for g in data}) == 20
+    assert sum(g["type"] == "single" for g in data) == 10
+    assert sum(g["type"] == "multi" for g in data) == 10
+    for g in data:
+        for key in ("turns", "standalone_question", "ground_truth", "reference", "reference_topics"):
+            assert key in g, (g["id"], key)
+        assert len(g["turns"]) == (1 if g["type"] == "single" else 2), g["id"]
+
+
+def test_golden_set_prefixes_stay_balanced_for_limit_6_and_12():
+    """--limit takes a prefix, so CI (6) and the free-tier run (12) must each mix both kinds."""
+    data = _golden()
+    for n in (6, 12):
+        kinds = [g["type"] for g in data[:n]]
+        assert kinds.count("single") == kinds.count("multi") == n // 2
+
+
+def test_golden_set_reference_tools_exist_and_follow_ups_expect_no_new_tool():
+    from agent.tools import TOOL_DISPATCH
+
+    for g in _golden():
+        for turn in g["turns"]:
+            for call in turn["reference_tool_calls"]:
+                assert call["name"] in TOOL_DISPATCH, (g["id"], call)
+    # the pure follow-up kinds are the planner's empty-plan path
+    assert all(g["turns"][-1]["reference_tool_calls"] == [] for g in _golden() if g["kind"] in ("followup", "graph_followup", "sql_followup"))
+
+
+def test_stable_tool_calls_normalises_what_the_executor_runs():
+    from eval.run_ragas import stable_tool_calls
+
+    plan = [
+        {"tool": "rag_retrieval", "args": {"query": "free text never matches"}},
+        {"tool": "sql_analytics", "args": {"query_type": "total_papers", "year": 2020}},
+        {"tool": "made_up_tool", "args": {"x": 1}},
+    ]
+    assert stable_tool_calls(plan) == [
+        {"name": "rag_retrieval", "args": {}},
+        {"name": "sql_analytics", "args": {"query_type": "corpus_stats"}},  # alias resolved, year dropped
+        {"name": "rag_retrieval", "args": {}},  # unknown tool runs as rag_retrieval
+    ]
+    assert stable_tool_calls([]) == []
+
+
+def test_contexts_from_update_renders_chunks_sql_and_graph_rows():
+    from eval.run_ragas import EVAL_CONTEXTS, contexts_from_update
+
+    update = {
+        "retrieved_chunks": [{"title": f"P{i}", "content": f"abstract {i}"} for i in range(9)],
+        "sql_results": [{"year": 2020, "paper_count": 7497}],
+        "sql_summary": {"total_papers": 1},
+        "aux_results": [{"tool": "graph_query", "summary": {}, "results": [{"coauthor": "X"}]}],
+    }
+    out = contexts_from_update(update)
+    assert len(out) == EVAL_CONTEXTS + 2
+    assert out[0].startswith("P0: abstract 0")
+    assert out[EVAL_CONTEXTS].startswith("SQL:") and out[-1].startswith("graph_query:")
+    assert contexts_from_update({"retrieved_chunks": [], "sql_results": [], "aux_results": []}) == []
+
+
+def test_cache_key_changes_when_the_turns_change():
+    from eval.run_ragas import _cache_key
+
+    a = {"id": "g01", "turns": [{"user": "q"}]}
+    assert _cache_key(a) == _cache_key(dict(a))
+    assert _cache_key(a) != _cache_key({"id": "g01", "turns": [{"user": "other"}]})
+
+
+def test_default_limit_is_12_and_is_the_free_tier_ceiling():
+    from eval.run_ragas import MAX_JUDGE_QUESTIONS
+
+    assert parse_args([]).limit == 12 == MAX_JUDGE_QUESTIONS
 
 
 def test_check_thresholds_all_pass():
@@ -162,7 +231,7 @@ def test_judge_model_defaults_to_a_groq_model_with_a_separate_quota_bucket():
     args = parse_args([])
     assert args.judge_model == "openai/gpt-oss-120b"
     # Never a model in the generation chain — it would grade its own answers.
-    assert args.judge_model not in (LLMGateway.GROQ_MODEL, LLMGateway.GROQ_FALLBACK_MODEL)
+    assert args.judge_model not in (LLMGateway.GROQ_MODEL, LLMGateway.GROQ_FALLBACK_MODEL, LLMGateway.CRITIC_MODEL)
 
 
 @pytest.mark.asyncio
@@ -261,3 +330,57 @@ def test_judge_concurrency_is_bounded():
     assert GROQ_JUDGE_MAX_RETRIES >= 4
     # 1024 truncated faithfulness output; 8192 trips the 8000 TPM cap per request
     assert 1024 < JUDGE_MAX_TOKENS * JUDGE_MAX_WORKERS < 8000
+
+
+# --- judge quota (gpt-oss-120b: 8K TPM, 200K TPD, 1K RPD) ---------------------
+
+def test_judge_quota_blocks_past_tpm_then_releases():
+    from eval.run_ragas import _JudgeQuota
+
+    q = _JudgeQuota(tpm=1000, run_tokens=10_000, run_requests=100)
+    q.acquire(600)
+    # Shrink the window so the test doesn't sleep 60s: age the first entry.
+    q._window[0][0] -= 59.8
+    start = time.monotonic()
+    q.acquire(600)  # 600 + 600 > 1000 -> must wait for the first entry to age out
+    assert 0.1 < time.monotonic() - start < 2.0
+
+
+def test_judge_quota_stops_at_run_budget_instead_of_retrying():
+    from eval.run_ragas import JudgeBudgetExceeded, _JudgeQuota
+
+    q = _JudgeQuota(tpm=10_000, run_tokens=1000, run_requests=100)
+    q.acquire(900)
+    with pytest.raises(JudgeBudgetExceeded):
+        q.acquire(200)
+
+
+def test_judge_quota_stops_at_request_budget():
+    from eval.run_ragas import JudgeBudgetExceeded, _JudgeQuota
+
+    q = _JudgeQuota(tpm=10_000, run_tokens=100_000, run_requests=2)
+    q.acquire(10)
+    q.acquire(10)
+    with pytest.raises(JudgeBudgetExceeded):
+        q.acquire(10)
+
+
+def test_judge_quota_settle_replaces_estimate_with_real_usage():
+    from eval.run_ragas import _JudgeQuota
+
+    q = _JudgeQuota(tpm=10_000, run_tokens=100_000, run_requests=100)
+    entry = q.acquire(800)
+    q.settle(entry, 300)
+    assert q.tokens_used == 300
+
+
+def test_default_limit_fits_daily_token_budget():
+    from eval.run_ragas import (
+        JUDGE_RUN_TOKEN_BUDGET,
+        JUDGE_TOKENS_PER_QUESTION,
+        MAX_JUDGE_QUESTIONS,
+        parse_args,
+    )
+
+    assert parse_args([]).limit * JUDGE_TOKENS_PER_QUESTION <= JUDGE_RUN_TOKEN_BUDGET
+    assert MAX_JUDGE_QUESTIONS * JUDGE_TOKENS_PER_QUESTION <= JUDGE_RUN_TOKEN_BUDGET <= 200_000

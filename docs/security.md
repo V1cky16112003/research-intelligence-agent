@@ -51,8 +51,7 @@ sign-ins would let anyone mint unlimited identities. Once a user is verified:
   replaced by a fresh one, so knowing someone's session ID does not expose their history.
 
 Unset `SUPABASE_URL` and the API is open again, with the IP limit as the only brake
-(the spoofable-XFF caveat then applies). `/health`, `/ready`, `/metrics` and
-`/analytics/cost` stay public; the analytics endpoint holds only aggregates.
+(the spoofable-XFF caveat then applies). `/health` and `/ready` stay public. `/metrics` and `/analytics/cost` require the `X-Admin-Token` header (`ADMIN_TOKEN`; unset = 404). `/docs`, `/redoc` and `/openapi.json` are disabled.
 
 **Prompt injection via `web_search_tool`.** DuckDuckGo snippets are attacker-writable
 text that flows untreated into `_build_context` and then into the reporter prompt. A
