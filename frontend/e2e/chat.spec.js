@@ -44,9 +44,9 @@ test('example query button sends the question', async ({ page }) => {
     sent = route.request().postDataJSON()
     route.fulfill({ status: 200, contentType: 'text/event-stream', body: sse([['answer', ANSWER], ['done', {}]]) })
   })
-  await page.getByRole('button', { name: /attention mechanisms/ }).click()
+  await page.getByRole('button', { name: /LLMs hallucinate/ }).click()
   await expect(page.getByText('50,000 papers')).toBeVisible()
-  expect(sent.query).toContain('attention mechanisms')
+  expect(sent.query).toContain('LLMs hallucinate')
 })
 
 test('shows the API detail on 503 instead of a generic error', async ({ page }) => {

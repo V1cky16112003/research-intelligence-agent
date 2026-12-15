@@ -92,6 +92,7 @@
   background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
   transition: border-color var(--ease), background var(--ease);
 }
+.welcome-card:first-child { grid-column: 1 / -1; } /* five cards: full-width lead, then 2x2 */
 .welcome-card:hover { border-color: var(--accent); background: var(--surface-2); }
 .welcome-tag { font-family: var(--font-mono); font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; color: var(--accent); }
 .welcome-q { font-size: 14px; line-height: 1.45; color: var(--text); }

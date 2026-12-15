@@ -29,7 +29,7 @@ export default function Login() {
   return (
     <main style={box}>
       <h1 style={{ fontSize: 20, color: '#fff' }}>Research Intelligence Agent</h1>
-      <p style={{ fontSize: 14, color: '#888', margin: '6px 0 14px' }}>Sign in to ask about 50k ArXiv ML papers.</p>
+      <p style={{ fontSize: 14, color: '#888', margin: '6px 0 14px' }}>Sign in to ask about 80k+ arXiv AI and ML papers, 2016 to today.</p>
       {oauthProviders.map(p => (
         <button key={p} style={btn} disabled={busy} onClick={() => oauth(p)}>Continue with {label(p)}</button>
       ))}
