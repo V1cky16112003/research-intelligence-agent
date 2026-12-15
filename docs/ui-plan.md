@@ -64,7 +64,7 @@ Non-goals: light theme (dark only for now, tokens make it a later 1-file change)
 - Auto-growing textarea (max ~8 rows), Enter sends, Shift+Enter newline, `Stop` replaces Send in flight, `↑`/`■` icons keep current `aria-label`s (`Send`, `Stop generating`, `Your question`) — the existing e2e tests select on them.
 - Run trace (§3) fed by the existing `status` SSE events (`{node, message}`); no backend change.
 - Source cards, per-answer provider chip ("via groq"), Copy button, SQL result table restyled with the new tokens (class names `data-table`/`table-wrap` stay).
-- Empty state: serif greeting, composer, and four example prompts tagged by capability (Semantic search · SQL analytics · Co-author graph).
+- Empty state: serif greeting, composer, and five example prompts, one per agent tool (Semantic search · SQL analytics · Co-author graph · Live arXiv · Web search).
 - Auto-scroll only while the user is near the bottom, so reading an earlier answer isn't yanked away.
 
 ### F4 — Shell & responsiveness
