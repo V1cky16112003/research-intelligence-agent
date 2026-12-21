@@ -8,6 +8,7 @@ Used by the nightly ingestion job (ingestion/fetch_recent.py) and by the agent's
 are mapped to the same dict shape `ingestion.loader.parse_record` produces, with
 `published_at` from Atom `<published>` (= v1 submission time), never `<updated>`.
 """
+import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
@@ -53,8 +54,14 @@ def parse_atom(xml: str) -> list[dict]:
     return out
 
 
-def query(search: str, max_results: int = 100, start: int = 0, timeout: float = 30.0) -> list[dict]:
-    """One arXiv API call. `search` uses arXiv query syntax, e.g. 'cat:cs.LG AND submittedDate:[... TO ...]'."""
+def query(search: str, max_results: int = 100, start: int = 0, timeout: float = 30.0,
+          retries: int = 0) -> list[dict]:
+    """One arXiv API call. `search` uses arXiv query syntax, e.g. 'cat:cs.LG AND submittedDate:[... TO ...]'.
+
+    `retries` > 0 backs off (10s, 30s, 90s...) on 429/503 and timeouts, which arXiv returns
+    intermittently to shared CI runner IPs. Off by default: the agent's live tool
+    must not stall a chat request for minutes.
+    """
     params = {
         "search_query": search,
         "start": start,
@@ -62,7 +69,17 @@ def query(search: str, max_results: int = 100, start: int = 0, timeout: float = 
         "sortBy": "submittedDate",
         "sortOrder": "descending",
     }
-    resp = httpx.get(ARXIV_API, params=params, timeout=timeout, follow_redirects=True)
+    for attempt in range(retries + 1):
+        try:
+            resp = httpx.get(ARXIV_API, params=params, timeout=timeout, follow_redirects=True)
+        except httpx.TransportError:  # ReadTimeout etc.; arXiv stalls as often as it 429s
+            if attempt == retries:
+                raise
+            time.sleep(10 * 3 ** attempt)
+            continue
+        if resp.status_code not in (429, 503) or attempt == retries:
+            break
+        time.sleep(10 * 3 ** attempt)
     resp.raise_for_status()
     return parse_atom(resp.text)
 

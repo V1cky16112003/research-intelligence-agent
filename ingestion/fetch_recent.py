@@ -59,7 +59,7 @@ def fetch_window(hours: int) -> list[dict]:
     papers: list[dict] = []
     start = 0
     while True:
-        page = query(search, max_results=PAGE, start=start)
+        page = query(search, max_results=PAGE, start=start, retries=3)
         papers.extend(page)
         if len(page) < PAGE:
             break

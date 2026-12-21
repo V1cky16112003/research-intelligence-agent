@@ -53,7 +53,9 @@ async def probe(name: str, key_env: str, base_url: str, model: str) -> tuple[str
         # permanently hung provider goes unnoticed here, but /ready and RAGAS would show it.
         if type(e).__name__ == "APITimeoutError":
             return name, True, f"{model}: timed out (inconclusive, not retired)"
-        return name, False, f"{model}: {type(e).__name__} {status or ''} {str(e)[:200]}"
+        # NIM's 400s carry an empty message; the response body says why.
+        body = getattr(getattr(e, "response", None), "text", "") or ""
+        return name, False, f"{model}: {type(e).__name__} {status or ''} {str(e)[:200]} {body[:300]}"
 
 
 async def main() -> int:

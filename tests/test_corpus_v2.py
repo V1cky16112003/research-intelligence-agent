@@ -232,3 +232,42 @@ def test_migration_004_has_no_hnsw_and_drops_text_columns():
     assert any("DROP COLUMN IF EXISTS content" in s for s in stmts)
     assert any("halfvec(256)" in s for s in stmts)
     assert any("search_tsv" in s and "GENERATED" in s for s in stmts)
+
+
+def test_arxiv_query_retries_on_429_then_succeeds():
+    from ingestion import arxiv_api
+
+    calls = []
+
+    class R:
+        def __init__(self, code):
+            self.status_code, self.text = code, '<feed xmlns="http://www.w3.org/2005/Atom"/>'
+
+        def raise_for_status(self):
+            if self.status_code >= 400:
+                raise RuntimeError(self.status_code)
+
+    codes = iter([429, 503, 200])
+    with patch("ingestion.arxiv_api.httpx.get", lambda *a, **k: calls.append(1) or R(next(codes))), \
+         patch("ingestion.arxiv_api.time.sleep", lambda s: None):
+        assert arxiv_api.query("x", retries=3) == []
+    assert len(calls) == 3
+
+    with patch("ingestion.arxiv_api.httpx.get", lambda *a, **k: R(429)), \
+         patch("ingestion.arxiv_api.time.sleep", lambda s: None):
+        with pytest.raises(RuntimeError):
+            arxiv_api.query("x", retries=1)
+
+
+def test_arxiv_query_retries_on_timeout():
+    import httpx
+
+    from ingestion import arxiv_api
+
+    def boom(*a, **k):
+        raise httpx.ReadTimeout("slow")
+
+    with patch("ingestion.arxiv_api.httpx.get", boom), \
+         patch("ingestion.arxiv_api.time.sleep", lambda s: None):
+        with pytest.raises(httpx.ReadTimeout):
+            arxiv_api.query("x", retries=2)
