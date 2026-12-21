@@ -257,3 +257,17 @@ def test_arxiv_query_retries_on_429_then_succeeds():
          patch("ingestion.arxiv_api.time.sleep", lambda s: None):
         with pytest.raises(RuntimeError):
             arxiv_api.query("x", retries=1)
+
+
+def test_arxiv_query_retries_on_timeout():
+    import httpx
+
+    from ingestion import arxiv_api
+
+    def boom(*a, **k):
+        raise httpx.ReadTimeout("slow")
+
+    with patch("ingestion.arxiv_api.httpx.get", boom), \
+         patch("ingestion.arxiv_api.time.sleep", lambda s: None):
+        with pytest.raises(httpx.ReadTimeout):
+            arxiv_api.query("x", retries=2)
