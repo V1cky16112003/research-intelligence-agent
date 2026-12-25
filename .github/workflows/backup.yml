@@ -49,7 +49,7 @@ jobs:
             --symmetric --cipher-algo AES256 -o "backup-$(date -u +%F).dump.gpg" backup.dump
           rm backup.dump
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         with:
           name: db-backup
           path: backup-*.dump.gpg

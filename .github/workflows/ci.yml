@@ -23,9 +23,9 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name != 'push'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip
@@ -49,9 +49,9 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name != 'push'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip
@@ -64,6 +64,10 @@ jobs:
       #     no fixed release; eval-only path (ragas pulls the other two), not served.
       #   orjson PYSEC-2026-4403/4404/4405/4406 — added 2026-12-18; no fixed release
       #     (3.13.0 is latest); transitive dependency. Drop when orjson ships a fix.
+      #   transformers CVE-2026-145808 — added 2026-12-25; only affects the `transformers serve`
+      #     HTTP server, which we never run; fix is 5.25.0 (same <5.0 pin as above).
+      #   pillow CVE-2026-137940 — added 2026-12-25; no fixed release; crash in ImageMath, which
+      #     nothing here uses (pulled in by ragas and mlflow's matplotlib). Drop when Pillow ships a fix.
       - name: pip-audit
         run: |
           pip install pip-audit
@@ -74,9 +78,10 @@ jobs:
             --ignore-vuln PYSEC-2026-3046 --ignore-vuln PYSEC-2026-3740 \
             --ignore-vuln PYSEC-2026-2447 \
             --ignore-vuln PYSEC-2026-4403 --ignore-vuln PYSEC-2026-4404 \
-            --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406
+            --ignore-vuln PYSEC-2026-4405 --ignore-vuln PYSEC-2026-4406 \
+            --ignore-vuln CVE-2026-145808 --ignore-vuln CVE-2026-137940
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "20"
           cache: npm
@@ -94,9 +99,9 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name != 'push'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "20"
           cache: npm
@@ -112,7 +117,7 @@ jobs:
           npm run test:unit
           npm run test:e2e
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v6
         if: failure()
         with:
           name: playwright-report
@@ -128,15 +133,15 @@ jobs:
     # re-running there costs ~30 min and a day's judge quota.
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
           cache: pip
 
       - name: Cache HuggingFace models
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.cache/huggingface
           key: hf-nomic-embed-text-v2-moe
@@ -166,7 +171,7 @@ jobs:
     # No `needs`: the checks already ran on the PR, and a skipped dependency would skip this job.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
         with:
           fetch-depth: 0
 
