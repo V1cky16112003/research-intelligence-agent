@@ -1,22 +1,33 @@
 name: Supabase keep-alive
 
-# Supabase pauses Free projects after ~7 days of low activity. Mon+Thu gives a
-# 3-4 day gap, so one failed run still leaves a retry before the cutoff.
+# Supabase pauses Free projects whose database sees too few user requests over 7
+# days. Its guidance is "a few user requests to the database each day", so one read
+# twice a week (the schedule until 2026-12-25) was not enough: the project was
+# paused on 2026-11-27 and warned again on 2026-12-24 although the pings returned 200.
 on:
   schedule:
-    - cron: "23 6 * * 1,4"
+    - cron: "23 6 * * *"
   workflow_dispatch:
 
 jobs:
   ping:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      - name: Read one row from the keepalive table (real DB query)
+      - name: Read the keepalive table a few times (real DB queries)
         run: |
-          if [ -z "$SUPABASE_URL" ]; then echo "SUPABASE_URL not set"; exit 0; fi
-          curl -sS --fail --max-time 30 --retry 3 --retry-delay 10 \
-            -H "apikey: $SUPABASE_ANON_KEY" \
-            "$SUPABASE_URL/rest/v1/keepalive?select=id&limit=1" -o /dev/null -w 'HTTP %{http_code}\n'
+          if [ -z "$SUPABASE_URL" ] || [ -z "$SUPABASE_ANON_KEY" ]; then
+            echo "::error::SUPABASE_URL / SUPABASE_ANON_KEY secret not set; the project will be paused"
+            exit 1
+          fi
+          for i in 1 2 3 4 5; do
+            curl -sS --fail --max-time 30 --retry 3 --retry-delay 10 \
+              -H "apikey: $SUPABASE_ANON_KEY" \
+              "$SUPABASE_URL/rest/v1/keepalive?select=id&limit=1" -o body.json -w "read $i: HTTP %{http_code}\n"
+            # An empty array means the row or its RLS policy is gone.
+            grep -q '"id"' body.json || { echo "::error::keepalive returned no row"; exit 1; }
+            sleep 5
+          done
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}

@@ -383,3 +383,36 @@ def test_generation_chain_excludes_the_critic_model():
     assert gw.critic_model == "openai/gpt-oss-20b"
     assert gw.critic_model != LLMGateway.GROQ_MODEL
     assert LLMGateway(groq_api_key="f", gemini_api_key="f", critic_model="x").critic_model == "x"
+
+
+def test_provider_clients_have_bounded_timeouts():
+    """A hung NIM connection once took 3 x 340s per call and ran out the RAGAS gate's clock."""
+    gw = LLMGateway(groq_api_key="x", gemini_api_key="x", nvidia_api_key="x")
+    for client in (gw._groq, gw._nim, gw._gemini):
+        assert client.timeout == LLMGateway.REQUEST_TIMEOUT_SECONDS <= 60
+    assert gw._nim.max_retries <= 1
+
+
+def test_reporter_budget_fits_groq_output_limit():
+    """Groq's free tier rejects a single request above 1000 output tokens per minute."""
+    from agent import nodes
+
+    assert nodes.REPORTER_MAX_TOKENS < 1000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish_reason,cut_off", [("length", True), ("stop", False)])
+async def test_cut_off_answer_is_flagged_to_the_user(finish_reason, cut_off):
+    from agent import nodes, registry
+
+    gw = LLMGateway(groq_api_key="fake", nvidia_api_key="fake", gemini_api_key="fake")
+    gw._groq = MagicMock()
+    gw._groq.chat.completions.create = AsyncMock(return_value=_make_sdk_response("partial", finish_reason))
+    previous = registry._gateway
+    registry.set_gateway(gw)
+    try:
+        out = await nodes.reporter_node({"user_query": "q", "retrieved_chunks": []})
+    finally:
+        registry.set_gateway(previous)
+    assert out["draft_answer"] == "partial"
+    assert out["final_report"] == "partial" + (nodes.TRUNCATED_NOTE if cut_off else "")
