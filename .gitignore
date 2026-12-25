@@ -43,3 +43,8 @@ graphify-out/
 .playwright-mcp/
 *.swp
 data/
+
+# Interview prep (kept in a private repo; this one is public)
+*[Ii][Nn][Tt][Ee][Rr][Vv][Ii][Ee][Ww]*.md
+/RAG.md
+/project explanation document.*
