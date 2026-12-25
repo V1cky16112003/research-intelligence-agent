@@ -394,6 +394,7 @@ class LLMGateway:
 
         return {
             "content": msg.content,
+            "truncated": resp.choices[0].finish_reason == "length",
             "tool_calls": tool_calls,
             "tokens_in": resp.usage.prompt_tokens if resp.usage else 0,
             "tokens_out": resp.usage.completion_tokens if resp.usage else 0,

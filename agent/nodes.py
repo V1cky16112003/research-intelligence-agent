@@ -18,6 +18,7 @@ MAX_RETRIES = 3
 # Groq's free tier caps qwen3.8-27b at 1000 output tokens per minute and rejects a larger
 # single request outright ("Request too large ... OTPM: Limit 1000, Requested 1024").
 REPORTER_MAX_TOKENS = 900
+TRUNCATED_NOTE = "\n\n_This answer was cut off at the length limit. Ask a narrower question to get the rest._"
 MAX_CONTEXT_CHUNKS = 8  # what the reporter and critic actually see; also the retrieval k
 
 # System prompts — keep them tight
@@ -447,6 +448,10 @@ async def reporter_node(state: dict) -> dict:
     is_retry = state.get("retry_count", 0) > 0
     resp = await gw.chat(messages, temperature=0.0, max_tokens=REPORTER_MAX_TOKENS, node="reporter", is_retry=is_retry)
     answer = resp.get("content") or "I was unable to generate an answer."
+    final_report = answer
+    if resp.get("truncated") and resp.get("content"):
+        logger.warning("Reporter answer cut off at %d tokens", REPORTER_MAX_TOKENS)
+        final_report += TRUNCATED_NOTE  # not in draft_answer: the critic would check it for grounding
 
     # Build citations from retrieved chunks
     citations = []
@@ -464,7 +469,7 @@ async def reporter_node(state: dict) -> dict:
 
     return {
         "draft_answer": answer,    # read by critic next pass
-        "final_report": answer,    # served if critic PASSes
+        "final_report": final_report,    # served if critic PASSes
         "citations": citations,
         "previous_user_query": state.get("user_query"),  # for next turn's planner
         "llm_provider": resp.get("provider"),

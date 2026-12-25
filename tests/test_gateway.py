@@ -398,3 +398,21 @@ def test_reporter_budget_fits_groq_output_limit():
     from agent import nodes
 
     assert nodes.REPORTER_MAX_TOKENS < 1000
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("finish_reason,cut_off", [("length", True), ("stop", False)])
+async def test_cut_off_answer_is_flagged_to_the_user(finish_reason, cut_off):
+    from agent import nodes, registry
+
+    gw = LLMGateway(groq_api_key="fake", nvidia_api_key="fake", gemini_api_key="fake")
+    gw._groq = MagicMock()
+    gw._groq.chat.completions.create = AsyncMock(return_value=_make_sdk_response("partial", finish_reason))
+    previous = registry._gateway
+    registry.set_gateway(gw)
+    try:
+        out = await nodes.reporter_node({"user_query": "q", "retrieved_chunks": []})
+    finally:
+        registry.set_gateway(previous)
+    assert out["draft_answer"] == "partial"
+    assert out["final_report"] == "partial" + (nodes.TRUNCATED_NOTE if cut_off else "")
