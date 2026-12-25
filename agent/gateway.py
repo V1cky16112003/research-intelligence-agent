@@ -105,6 +105,10 @@ class LLMGateway:
     # showed a 20s outlier in the benchmark and 2.5-flash-lite 404s.
     GEMINI_MODEL = "gemini-3.5-flash-lite"
     RETRY_DELAYS = [1.0, 4.0, 16.0]
+    # The SDK default is 600s with 2 retries. On 2026-12-25 each NIM call hung
+    # for 340s before a connection error, three times over, instead of failing over fast.
+    REQUEST_TIMEOUT_SECONDS = 45.0
+    NIM_MAX_RETRIES = 1
 
     def __init__(
         self,
@@ -121,14 +125,18 @@ class LLMGateway:
         self._groq = AsyncOpenAI(
             api_key=groq_api_key,
             base_url="https://api.groq.com/openai/v1",
+            timeout=self.REQUEST_TIMEOUT_SECONDS,
         )
         self._nim = AsyncOpenAI(
             api_key=nvidia_api_key or "unset",
             base_url="https://integrate.api.nvidia.com/v1",
+            timeout=self.REQUEST_TIMEOUT_SECONDS,
+            max_retries=self.NIM_MAX_RETRIES,
         )
         self._gemini = AsyncOpenAI(
             api_key=gemini_api_key,
             base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+            timeout=self.REQUEST_TIMEOUT_SECONDS,
         )
         self._redis = redis_client
         self._nim_model = nim_model or self.NIM_MODEL

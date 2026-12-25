@@ -15,6 +15,9 @@ import re
 logger = logging.getLogger(__name__)
 
 MAX_RETRIES = 3
+# Groq's free tier caps qwen3.8-27b at 1000 output tokens per minute and rejects a larger
+# single request outright ("Request too large ... OTPM: Limit 1000, Requested 1024").
+REPORTER_MAX_TOKENS = 900
 MAX_CONTEXT_CHUNKS = 8  # what the reporter and critic actually see; also the retrieval k
 
 # System prompts — keep them tight
@@ -442,7 +445,7 @@ async def reporter_node(state: dict) -> dict:
     ]
 
     is_retry = state.get("retry_count", 0) > 0
-    resp = await gw.chat(messages, temperature=0.0, max_tokens=1024, node="reporter", is_retry=is_retry)
+    resp = await gw.chat(messages, temperature=0.0, max_tokens=REPORTER_MAX_TOKENS, node="reporter", is_retry=is_retry)
     answer = resp.get("content") or "I was unable to generate an answer."
 
     # Build citations from retrieved chunks

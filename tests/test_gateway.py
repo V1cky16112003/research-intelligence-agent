@@ -383,3 +383,18 @@ def test_generation_chain_excludes_the_critic_model():
     assert gw.critic_model == "openai/gpt-oss-20b"
     assert gw.critic_model != LLMGateway.GROQ_MODEL
     assert LLMGateway(groq_api_key="f", gemini_api_key="f", critic_model="x").critic_model == "x"
+
+
+def test_provider_clients_have_bounded_timeouts():
+    """A hung NIM connection once took 3 x 340s per call and ran out the RAGAS gate's clock."""
+    gw = LLMGateway(groq_api_key="x", gemini_api_key="x", nvidia_api_key="x")
+    for client in (gw._groq, gw._nim, gw._gemini):
+        assert client.timeout == LLMGateway.REQUEST_TIMEOUT_SECONDS <= 60
+    assert gw._nim.max_retries <= 1
+
+
+def test_reporter_budget_fits_groq_output_limit():
+    """Groq's free tier rejects a single request above 1000 output tokens per minute."""
+    from agent import nodes
+
+    assert nodes.REPORTER_MAX_TOKENS < 1000
